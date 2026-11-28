@@ -6,7 +6,8 @@ export type ExtensionStatus = "unpaid" | "paid" | "cancelled";
 export type Extension = {
   id: string; fromEnd: string; toEnd: string; addedDays: number; amount: number; status: ExtensionStatus;
   createdAt: string | Date; createdByName: string;
-  billToken?: string; dueAt?: string | Date; chargeType?: "standard" | "delivered" | "late" | "penalty"; lateDays?: number;
+  billToken?: string; dueAt?: string | Date; chargeType?: "standard" | "delivered" | "late" | "penalty" | "adjustment"; lateDays?: number;
+  rentalAmount?: number; depositAmount?: number; shippingAmount?: number;
   awaitingQuoteReview?: boolean;
   // The shop's note (e.g. a delayed flight), and the days it knowingly ran into another booking.
   note?: string; clashDates?: string[];

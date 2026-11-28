@@ -4,7 +4,7 @@ import { requireAdmin, sameOrigin } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
 import { blockingFilter, getQueue } from "@/lib/availability-store";
 import { activeExtensions, extendedDays, shiftSchedule, lastUseDay, type Extension } from "@/lib/extension";
-import { ledgerDate, thaiDay, transactions, validDay } from "@/lib/finance";
+import { ledgerDate, recordBookingEditPayment, thaiDay, transactions, validDay } from "@/lib/finance";
 import { lineConfigured, pushLine } from "@/lib/line";
 import { database } from "@/lib/mongodb";
 import { effectivePricing, priceFor } from "@/lib/pricing";
@@ -112,7 +112,8 @@ export async function POST(request: Request) {
     const paidOn = body.paidOn || thaiDay(), now = new Date();
     const updated = await bookings.updateOne({ _id: booking._id, extensions: { $elemMatch: { id: extension.id, status: "unpaid" } } }, { $set: { "extensions.$.status": "paid", "extensions.$.paidOn": paidOn, "extensions.$.paidByName": admin.name, updatedAt: now } });
     if (!updated.modifiedCount) return Response.json({ error: "มีผู้บันทึกรายการนี้ไปแล้ว" }, { status: 409 });
-    await transactions(db).insertOne({ _id: randomUUID(), type: "income", category: "ค่าเช่า", amount: extension.amount, date: ledgerDate(paidOn), note: `ค่าเช่าต่อ ${booking._id} (+${extension.addedDays} วัน)`, createdAt: now, createdBy: admin.email || admin.username, createdByName: admin.name, bookingId: booking._id, source: "extension" });
+    if (extension.chargeType === "adjustment") await recordBookingEditPayment(db, booking, extension, admin, paidOn);
+    else await transactions(db).insertOne({ _id: randomUUID(), type: "income", category: "ค่าเช่า", amount: extension.amount, date: ledgerDate(paidOn), note: `ค่าเช่าต่อ ${booking._id} (+${extension.addedDays} วัน)`, createdAt: now, createdBy: admin.email || admin.username, createdByName: admin.name, bookingId: booking._id, source: "extension" });
     await log("booking.extension_paid", `ยืนยันรับค่าเช่าต่อ ${money(extension.amount)} บาท`, [{ field: "paidOn", before: null, after: paidOn }]);
     const lineNotified = await notify(request, db, booking, () => `✅ ร้านได้รับค่าเช่าต่อ ${money(extension.amount)} บาท ของคำขอ ${booking._id} แล้วค่ะ\nใช้งานได้ถึง ${day(extension.toEnd)} อย่าลืมส่งคืนชุดตามกำหนดนะคะ 💗`);
     return Response.json({ extension: { ...extension, status: "paid", paidOn, paidByName: admin.name }, lineNotified });

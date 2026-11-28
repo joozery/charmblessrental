@@ -10,15 +10,16 @@ import { adminUseQueue } from "@/lib/admin-availability";
 import type { Product } from "@/lib/products";
 import { setUnitStatuses } from "@/lib/product-store";
 import type { Extension } from "@/lib/extension";
+import { messengerCharge } from "@/lib/delivery";
 
 type InputItem = { id: number; variantId?: string; quantity: number; rental?: number; deposit?: number; note?: string };
 type BookingItem = { id: number; variantId?: string; color?: string; size?: string; name: string; sku: string; image: string; dailyRate: number | null; unitSku?: string; quantity?: number; depositPrice?: number; rentalPrice?: number | null };
-type Booking = { _id: string; status: string; name?: string; phone?: string; address?: string; pin?: string; note?: string; payment?: "unpaid" | "paid"; lineUserId?: string; lineOa?: string; billToken?: string; start: string; end: string; days: number; method: string; deliveryFee?: number; estimatedTotal?: number | null; returned?: object; shipment?: object; schedule?: ReturnType<typeof scheduleRecord>; items: BookingItem[]; quote?: { rental?: number; deposit?: number; shipping?: number; rentalBeforeDiscount?: number; discountAmount?: number; discountPercent?: number; discountLabel?: string; discountCode?: string }; extensions?: Extension[] };
+type Booking = { _id: string; status: string; name?: string; phone?: string; address?: string; pin?: string; note?: string; payment?: "unpaid" | "paid"; lineUserId?: string; lineOa?: string; billToken?: string; start: string; end: string; days: number; method: string; deliveryFee?: number; delivery?: { fullFee?: number; fee?: number; discount?: number; itemCount?: number; inBill?: boolean }; estimatedTotal?: number | null; returned?: object; shipment?: object; schedule?: ReturnType<typeof scheduleRecord>; items: BookingItem[]; quote?: { rental?: number; deposit?: number; shipping?: number; rentalBeforeDiscount?: number; discountAmount?: number; discountPercent?: number; discountLabel?: string; discountCode?: string }; extensions?: Extension[] };
 const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
-  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown } } | null;
+  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; messengerFee?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown } } | null;
   if (!body || typeof body.id !== "string" || !validDate(body.start) || !validDate(body.end) || (body.end as string) < (body.start as string) || !Array.isArray(body.items) || !body.items.length) return Response.json({ error: "กรุณาระบุวันและสินค้าให้ครบ" }, { status: 400 });
   const rawItems = body.items as Array<Record<string, unknown>>;
   const inputs = rawItems.map(item => ({ id: Number(item?.id), variantId: typeof item?.variantId === "string" ? item.variantId : undefined, quantity: Number(item?.quantity), rental: Number(item?.rental), deposit: Number(item?.deposit) || 0, note: typeof item?.note === "string" ? item.note : "" })).filter(item => Number.isSafeInteger(item.id) && item.id > 0 && Number.isSafeInteger(item.quantity) && item.quantity > 0 && item.quantity <= 50 && Number.isFinite(item.rental) && item.rental >= 0 && Number.isFinite(item.deposit) && item.deposit >= 0) as InputItem[];
@@ -74,15 +75,23 @@ export async function POST(request: Request) {
     : method === "messenger"
       ? { label: "แมสเซนเจอร์ (Grab / LINE MAN)", base: 0, discount: 0 }
       : { label: shippingOption?.label || method, base: shipping, discount: 0 };
+  const enteredMessengerFee = method === "messenger" && body.messengerFee !== undefined && body.messengerFee !== "" ? Number(body.messengerFee) : NaN;
+  const fullMessengerFee = method === "messenger" ? (Number.isFinite(enteredMessengerFee) && enteredMessengerFee >= 0 ? enteredMessengerFee : booking.delivery?.fullFee) : undefined;
+  const messengerDelivery = fullMessengerFee === undefined ? undefined : { ...messengerCharge(fullMessengerFee, items.reduce((sum, item) => sum + (item.quantity || 1), 0)), inBill: false };
+  const saveMessengerDelivery = () => messengerDelivery
+    ? bookings.updateOne({ _id: booking._id }, { $set: { delivery: messengerDelivery } })
+    : method !== "messenger" ? bookings.updateOne({ _id: booking._id }, { $unset: { delivery: "" } }) : Promise.resolve();
   if (!details.name || !details.phone) return Response.json({ error: "กรุณากรอกชื่อลูกค้าและเบอร์โทรศัพท์" }, { status: 400 });
   if (details.method !== "pickup" && !details.address) return Response.json({ error: "กรุณากรอกที่อยู่จัดส่ง" }, { status: 400 });
   if (booking.payment !== "paid") {
     const quote = booking.quote ? { ...booking.quote, rental, deposit, shipping, rentalBeforeDiscount: calculatedRental, discountAmount, discountPercent } : booking.quote;
     await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, ...(quote ? { quote } : {}), estimatedTotal: rental + deposit + shipping, updatedAt: now, updatedBy: auth.admin.email || auth.admin.username }, ...(penaltyExtension ? { $push: { extensions: penaltyExtension } } : {}) });
+    await saveMessengerDelivery();
     await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} ก่อนชำระเงิน`, changes });
     return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: rental + deposit + shipping, quote, penalty: penaltyExtension });
   }
-  const oldTotal = (booking.quote?.rental || 0) + (booking.quote?.deposit || 0) + (booking.quote?.shipping || booking.deliveryFee || 0), newTotal = rental + deposit + shipping, difference = Math.round((newTotal - oldTotal) * 100) / 100;
+  const oldRental = booking.quote?.rental || 0, oldDeposit = booking.quote?.deposit || 0, oldShipping = booking.quote?.shipping ?? booking.deliveryFee ?? 0;
+  const oldTotal = oldRental + oldDeposit + oldShipping, newTotal = rental + deposit + shipping, difference = Math.round((newTotal - oldTotal) * 100) / 100;
   // A paid booking may not have a LINE link yet. Create a temporary customer key so a refund difference can still be recorded.
   if (difference < 0 && !booking.lineUserId) {
     const pendingCustomerId = `pending:${booking._id}`;
@@ -90,10 +99,11 @@ export async function POST(request: Request) {
     booking.lineUserId = pendingCustomerId;
   }
   if (difference < 0 && !booking.lineUserId) return Response.json({ error: "รายการนี้ยังไม่เชื่อม LINE จึงยังบันทึกเครดิตส่วนต่างไม่ได้" }, { status: 409 });
-  const extension: Extension | undefined = difference > 0 ? { id: randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: difference, status: "unpaid", createdAt: now, createdByName: auth.admin.name, billToken: randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "standard", awaitingQuoteReview: true, note: "บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า" } : undefined;
+  const extension: Extension | undefined = difference > 0 ? { id: randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: difference, rentalAmount: Math.round((rental - oldRental) * 100) / 100, depositAmount: Math.round((deposit - oldDeposit) * 100) / 100, shippingAmount: Math.round((shipping - oldShipping) * 100) / 100, status: "unpaid", createdAt: now, createdByName: auth.admin.name, billToken: randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "adjustment", awaitingQuoteReview: true, note: "บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า" } : undefined;
   const extensions = [extension, penaltyExtension].filter((item): item is Extension => !!item);
   if (difference < 0 && booking.lineUserId) await grantCredit(db, { customerId: booking.lineUserId, amount: Math.abs(difference), reason: "ส่วนต่างจากการแก้ไขสินค้า/วันเช่า", bookingId: booking._id, billToken: booking.billToken, createdBy: auth.admin.email || auth.admin.username, createdByName: auth.admin.name });
   await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, updatedAt: now, updatedBy: auth.admin.email || auth.admin.username }, ...(extensions.length ? { $push: { extensions: { $each: extensions } } } : {}) });
+    await saveMessengerDelivery();
   await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} หลังชำระเงิน · ส่วนต่าง ${difference} บาท`, changes });
   return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, difference, credit: difference < 0 ? Math.abs(difference) : 0, extension, penalty: penaltyExtension, lineNotified: false });
 }

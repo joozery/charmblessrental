@@ -3,6 +3,7 @@
 export type AdjustmentStatus = "unpaid" | "paid" | "refund" | "refunded";
 export type Adjustment = {
   id: string; summary: string; amount: number; status: AdjustmentStatus; note?: string;
+  rentalAmount?: number; depositAmount?: number; shippingAmount?: number;
   createdAt: string | Date; createdByName: string; settledOn?: string; settledByName?: string;
 };
 export const adjustmentLabels: Record<AdjustmentStatus, string> = { unpaid: "รอลูกค้าชำระส่วนต่าง", paid: "ชำระส่วนต่างแล้ว", refund: "รอร้านคืนเงินส่วนต่าง", refunded: "คืนเงินส่วนต่างแล้ว" };

@@ -5,6 +5,12 @@ export type MessengerSettings = {
   baseFee: number; includedKm: number; perKm: number; maxKm: number | null;
   inBill: boolean; description: string;
 };
+export const messengerDiscount = (itemCount: number) => itemCount >= 4 ? 80 : itemCount === 3 ? 50 : itemCount === 2 ? 30 : 0;
+export const messengerCharge = (fullFee: number, itemCount: number) => {
+  const full = Math.max(0, Math.round(fullFee * 100) / 100);
+  const discount = Math.min(full, messengerDiscount(itemCount));
+  return { fullFee: full, discount, fee: Math.max(0, Math.round((full - discount) * 100) / 100), itemCount };
+};
 export const defaultMessenger: MessengerSettings = {
   enabled: false, origin: null, originLabel: "", baseFee: 40, includedKm: 3, perKm: 10, maxKm: 50, inBill: true,
   description: "ร้านเรียกแมสเซนเจอร์ (Grab / LINE MAN) ส่งถึงที่อยู่ของคุณ ค่าส่งคิดตามระยะทางจริงจากร้าน",

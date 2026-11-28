@@ -17,6 +17,7 @@ export type DepositRecord = {
 };
 type Actor = { name: string; email?: string; username: string };
 type PaidBooking = { _id: string; name?: string; quote?: { rental?: number; deposit?: number; shipping?: number } };
+type PaidEdit = { amount: number; rentalAmount?: number; depositAmount?: number; shippingAmount?: number };
 
 export const thaiDay = (date = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 export const validDay = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T12:00:00Z`)) && new Date(`${value}T12:00:00Z`).toISOString().slice(0, 10) === value;
@@ -41,4 +42,22 @@ export async function voidBookingPayment(db: Db, bookingId: string, actor: Actor
   const voided = { at: new Date(), by: actor.email || actor.username, byName: actor.name, reason };
   await transactions(db).updateMany({ bookingId, source: "booking", voided: { $exists: false } }, { $set: { voided } });
   await deposits(db).updateOne({ _id: bookingId, status: "held" }, { $set: { status: "void", updatedAt: new Date() } });
+}
+
+// A paid booking edit can contain both rent and extra deposit. Keep each part
+// in the correct ledger instead of booking the whole difference as rent.
+export async function recordBookingEditPayment(db: Db, booking: { _id: string; name?: string }, edit: PaidEdit, actor: Actor, day: string) {
+  const by = actor.email || actor.username, date = ledgerDate(day), now = new Date();
+  const rental = edit.rentalAmount || 0, shipping = edit.shippingAmount || 0, depositAmount = edit.depositAmount || 0;
+  const rows: FinanceTransaction[] = [
+    ...(rental !== 0 ? [{ type: rental > 0 ? "income" as const : "expense" as const, category: rental > 0 ? "ค่าเช่า" : "คืนเงินค่าเช่า", amount: Math.abs(rental) }] : []),
+    ...(shipping !== 0 ? [{ type: shipping > 0 ? "income" as const : "expense" as const, category: shipping > 0 ? "ค่าจัดส่ง" : "คืนค่าจัดส่ง", amount: Math.abs(shipping) }] : []),
+  ].map(row => ({ _id: randomUUID(), ...row, date, note: `ส่วนต่างจากการแก้ไขคำขอ ${booking._id}`, createdAt: now, createdBy: by, createdByName: actor.name, bookingId: booking._id, source: "adjustment" }));
+  if (rows.length) await transactions(db).insertMany(rows);
+  if (depositAmount !== 0) {
+    const existing = await deposits(db).findOne({ _id: booking._id, status: "held" });
+    if (existing && existing.amount + depositAmount >= 0) await deposits(db).updateOne({ _id: booking._id, status: "held" }, { $inc: { amount: depositAmount }, $set: { updatedAt: now } });
+    else if (!existing && depositAmount > 0) await deposits(db).replaceOne({ _id: booking._id }, { bookingId: booking._id, customerName: booking.name || "", amount: depositAmount, status: "held", receivedAt: date, receivedBy: by, receivedByName: actor.name, updatedAt: now }, { upsert: true });
+  }
+  return { rental, shipping, deposit: depositAmount };
 }

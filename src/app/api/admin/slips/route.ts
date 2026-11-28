@@ -1,6 +1,6 @@
 import { requireAdmin, sameOrigin } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
-import { recordBookingPayment, thaiDay } from "@/lib/finance";
+import { recordBookingEditPayment, recordBookingPayment, thaiDay } from "@/lib/finance";
 import { database } from "@/lib/mongodb";
 import { paymentSlips } from "@/lib/payment-slips";
 import { activeExtensions, type Extension } from "@/lib/extension";
@@ -46,6 +46,7 @@ export async function POST(request: Request) {
   if (extension) {
     const updated = await bookings.updateOne({ _id: booking._id, extensions: { $elemMatch: { id: extension.id, billToken: extension.billToken, status: "unpaid" } } }, { $set: { "extensions.$.status": "paid", "extensions.$.paidOn": new Date(`${paidOn}T12:00:00.000Z`), "extensions.$.paidByName": admin.name, updatedAt: new Date(), updatedBy: admin.email || admin.username }, $unset: { slipReview: "" } });
     if (!updated.modifiedCount) return Response.json({ error: "บิลส่วนต่างนี้ชำระไปแล้วหรือถูกแก้ไข กรุณาโหลดหน้าใหม่" }, { status: 409 });
+    if (extension.chargeType === "adjustment") await recordBookingEditPayment(db, booking, extension, admin, paidOn);
     await audit(request, admin, { action: "booking.extension_payment_confirmed", targetType: "booking", targetId: booking._id, summary: `ยืนยันชำระบิลส่วนต่างจากสลิป${slip.transRef ? ` · อ้างอิง ${slip.transRef}` : ""} · ${extension.amount} บาท`, changes: [{ field: "extension.payment", before: "unpaid", after: "paid" }] });
     return Response.json({ ok: true, status: "accepted", payment: "extension-paid", paidAt: `${paidOn}T12:00:00.000Z` });
   }

@@ -5,7 +5,7 @@ import { adjustedRental, type Adjustment } from "@/lib/adjustment";
 import { audit } from "@/lib/audit";
 import { getQueue } from "@/lib/availability-store";
 import { activeExtensions, type Extension } from "@/lib/extension";
-import { ledgerDate, thaiDay, transactions, validDay } from "@/lib/finance";
+import { ledgerDate, recordBookingEditPayment, thaiDay, transactions, validDay } from "@/lib/finance";
 import type { BookingVerification } from "@/lib/identity";
 import { lineConfigured, pushLine } from "@/lib/line";
 import { database } from "@/lib/mongodb";
@@ -84,8 +84,10 @@ export async function POST(request: Request) {
     const settledOn = body.settledOn || thaiDay(), status = adjustment.status === "unpaid" ? "paid" : "refunded", now = new Date();
     const updated = await bookings.updateOne({ _id: booking._id, adjustments: { $elemMatch: { id: adjustment.id, status: adjustment.status } } }, { $set: { "adjustments.$.status": status, "adjustments.$.settledOn": settledOn, "adjustments.$.settledByName": admin.name, updatedAt: now } });
     if (!updated.modifiedCount) return Response.json({ error: "มีผู้บันทึกรายการนี้ไปแล้ว" }, { status: 409 });
-    // Money in is rent income; money handed back is an expense against rent.
-    await transactions(db).insertOne({ _id: randomUUID(), type: status === "paid" ? "income" : "expense", category: status === "paid" ? "ค่าเช่า" : "คืนเงินค่าเช่า", amount: Math.abs(adjustment.amount), date: ledgerDate(settledOn), note: `ส่วนต่างจากการแก้ไขการจอง ${booking._id}`, createdAt: now, createdBy: admin.email || admin.username, createdByName: admin.name, bookingId: booking._id, source: "adjustment" });
+    // Newer edits carry a rent/deposit breakdown. Keep older adjustments on
+    // their original single rent ledger path.
+    if (status === "paid" && (adjustment.rentalAmount !== undefined || adjustment.depositAmount !== undefined || adjustment.shippingAmount !== undefined)) await recordBookingEditPayment(db, booking, adjustment, admin, settledOn);
+    else await transactions(db).insertOne({ _id: randomUUID(), type: status === "paid" ? "income" : "expense", category: status === "paid" ? "ค่าเช่า" : "คืนเงินค่าเช่า", amount: Math.abs(adjustment.amount), date: ledgerDate(settledOn), note: `ส่วนต่างจากการแก้ไขการจอง ${booking._id}`, createdAt: now, createdBy: admin.email || admin.username, createdByName: admin.name, bookingId: booking._id, source: "adjustment" });
     await log(status === "paid" ? "booking.adjustment_paid" : "booking.adjustment_refunded", `${status === "paid" ? "ยืนยันรับเงินส่วนต่าง" : "ยืนยันคืนเงินส่วนต่าง"} ${money(Math.abs(adjustment.amount))} บาท`, [{ field: "settledOn", before: null, after: settledOn }]);
     if (status === "refunded") await notify(request, db, booking, link => `ร้านคืนเงินส่วนต่าง ${money(Math.abs(adjustment.amount))} บาท ของคำขอ ${booking._id} แล้วค่ะ\nดูรายละเอียด: ${link}`);
     return Response.json({ adjustment: { ...adjustment, status, settledOn, settledByName: admin.name } });
@@ -107,14 +109,15 @@ export async function POST(request: Request) {
   // The server preview is authoritative for the normal flow. Only use a rental
   // supplied by the admin when the UI explicitly marks it as a manual override.
   const rental = Math.round((body.rental === undefined ? result.rental ?? 0 : body.rental) * 100) / 100, now = new Date(), paid = booking.payment === "paid";
-  const difference = Math.round((rental - result.current) * 100) / 100;
+  const rentalDifference = Math.round((rental - result.current) * 100) / 100, depositDifference = Math.round((result.deposit - (booking.quote?.deposit || 0)) * 100) / 100;
+  const difference = Math.round((rentalDifference + depositDifference) * 100) / 100;
   // Pieces stay with an item whose product and dates did not change; otherwise the shop picks again.
   const sameDates = booking.start === body.start && booking.end === body.end;
   const kept = [...booking.items];
   const items = result.lines.map(line => { const at = sameDates ? kept.findIndex(old => old.id === line.id) : -1; const unitSku = at >= 0 ? kept.splice(at, 1)[0].unitSku : undefined; return { id: line.id, name: line.name, sku: line.sku, image: line.image, dailyRate: line.dailyRate, rentalPrice: line.rentalPrice, stock: line.stock, ...(unitSku ? { unitSku } : {}) }; });
   const assigned = booking.status === "confirmed" ? await assignUnits(db, { _id: booking._id, start: body.start, end: body.end, items, schedule: result.schedule }) : items;
   const summary = `แก้ไขการจอง: ${day(body.start)}–${day(body.end)} (${result.days} วัน) · ${result.lines.map(line => line.sku || line.name).join(", ")}`;
-  const adjustment: Adjustment | null = paid && difference !== 0 ? { id: randomUUID(), summary, amount: difference, status: difference > 0 ? "unpaid" : "refund", createdAt: now, createdByName: admin.name, ...(note ? { note } : {}) } : null;
+  const adjustment: Adjustment | null = paid && difference !== 0 ? { id: randomUUID(), summary, amount: difference, rentalAmount: rentalDifference, depositAmount: depositDifference, status: difference > 0 ? "unpaid" : "refund", createdAt: now, createdByName: admin.name, ...(note ? { note } : {}) } : null;
   const set: Record<string, unknown> = { start: body.start, end: body.end, days: result.days, schedule: result.schedule, items: assigned, estimatedTotal: rental + (booking.deliveryFee || 0), updatedAt: now };
   // Before payment the quote itself follows the edit (new rent, deposit of the new pieces); after payment it stays as paid.
   if (!paid && booking.quote) Object.assign(set, { "quote.rental": rental, "quote.deposit": result.deposit });
