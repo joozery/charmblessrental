@@ -2,12 +2,12 @@ import type { Db } from "mongodb";
 import { addDays } from "@/lib/schedule";
 import { legacyHolds } from "@/lib/legacy-rentals";
 
-type Booking = { _id: string; status?: string; start: string; end: string; items?: { id: number; variantId?: string; quantity?: number }[] };
+type Booking = { _id: string; status?: string; start: string; end: string; items?: { id: number; variantId?: string; quantity?: number; stock?: number }[] };
 type Capacity = { productId: number; date: string; capacity: number };
 
 // Admin override: a product's post-rental Gap is not counted as occupied here.
 // Actual customer-use dates are still protected from overlapping admin bookings.
-export async function adminUseQueue(db: Db, productId: number, from: string, to: string, exceptId?: string, variantId?: string) {
+export async function adminUseQueue(db: Db, productId: number, from: string, to: string, exceptId?: string, variantId?: string, fallbackStock = 1) {
   const [product, capacities, bookings, imported] = await Promise.all([
     db.collection<{ id: number; stock?: number; variants?: { id: string }[]; units?: { variantId?: string; status: string }[] }>("products").findOne({ id: productId }, { projection: { _id: 0, id: 1, stock: 1, variants: 1, units: 1 } }),
     db.collection<Capacity>("productAvailability").find({ productId, date: { $gte: from, $lt: to } }, { projection: { _id: 0, date: 1, capacity: 1 } }).toArray(),
@@ -16,7 +16,7 @@ export async function adminUseQueue(db: Db, productId: number, from: string, to:
   ]);
   const variant = product?.variants?.some(row => row.id === variantId) ? variantId : undefined;
   const stock = !product
-    ? 1
+    ? Math.max(1, fallbackStock)
     : variant
     ? (product?.units || []).filter(unit => unit.variantId === variant && unit.status !== "unavailable" && unit.status !== "retired").length
     : product?.variants?.length
