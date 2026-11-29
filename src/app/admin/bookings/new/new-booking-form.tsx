@@ -72,7 +72,9 @@ export default function NewBookingForm({ products, methods, shipping, verificati
   const canUseIdentity = identityAllowed(verification, rentalTotal, items.map(item => product(item.id)?.category || ""));
   const selectedProducts = items.map(item => ({ shippingFee: product(item.id)?.shippingFee, category: product(item.id)?.category }));
   const categoryRule = categoryShippingRuleFor({ shippingOptions: shipping.options, freeShipping: shipping.free, categoryShippingRules: shipping.categoryRules }, selectedProducts);
-  const shippingQuote = shippingFor({ shippingOptions: shipping.options, freeShipping: shipping.free, categoryShippingRules: shipping.categoryRules }, form.method, selectedProducts, null);
+  const shippingQuote = form.method === "messenger"
+    ? { label: messenger.label, base: messengerQuote.fullFee, discount: messengerQuote.discount, fee: messengerQuote.fee }
+    : shippingFor({ shippingOptions: shipping.options, freeShipping: shipping.free, categoryShippingRules: shipping.categoryRules }, form.method, selectedProducts, null);
   // A category rule is authoritative for the delivery method.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { if (categoryRule && form.method !== categoryRule.method) setForm(current => ({ ...current, method: categoryRule.method })); }, [categoryRule, form.method]);

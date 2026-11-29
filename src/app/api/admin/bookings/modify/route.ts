@@ -28,7 +28,9 @@ export async function POST(request: Request) {
   const db = await database(), bookings = db.collection<Booking>("bookingRequests"), booking = await bookings.findOne({ _id: body.id });
   if (!booking) return Response.json({ error: "ไม่พบคำขอจองนี้" }, { status: 404 });
   if (booking.shipment) return Response.json({ error: "จัดส่งสินค้าแล้ว แก้ไขสินค้าและวันเช่าไม่ได้ กรุณาใช้ปุ่มขยายวันเช่าแทน" }, { status: 409 });
-  if (booking.status === "cancelled" || booking.returned || booking.extensions?.some(item => item.status === "unpaid")) return Response.json({ error: "รายการนี้ยังแก้ไขไม่ได้ กรุณาจัดการบิลค้างหรือรับคืนสินค้าแล้ว" }, { status: 409 });
+  const pendingAdjustments = booking.extensions?.filter(item => item.status === "unpaid" && item.chargeType === "adjustment") || [];
+  const blockingUnpaidExtension = booking.extensions?.some(item => item.status === "unpaid" && !(booking.payment === "paid" && item.chargeType === "adjustment"));
+  if (booking.status === "cancelled" || booking.returned || blockingUnpaidExtension) return Response.json({ error: "รายการนี้ยังแก้ไขไม่ได้ กรุณาจัดการบิลค้างหรือรับคืนสินค้าแล้ว" }, { status: 409 });
   const penaltyAmount = body.penalty?.amount === undefined || body.penalty?.amount === "" ? 0 : Number(body.penalty.amount);
   const penaltyReason = typeof body.penalty?.reason === "string" ? body.penalty.reason.trim().slice(0, 500) : "";
   if (body.penalty && (!Number.isFinite(penaltyAmount) || penaltyAmount <= 0 || penaltyAmount > 1000000 || !penaltyReason)) return Response.json({ error: "กรุณาระบุค่าปรับและเหตุผลให้ถูกต้อง" }, { status: 400 });
@@ -39,6 +41,8 @@ export async function POST(request: Request) {
   const start = body.start as string, end = body.end as string;
   const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1;
   const method = typeof body.method === "string" && (body.method === "pickup" || body.method === "messenger" || settings.shippingOptions.some(option => option.id === body.method)) ? body.method : booking.method;
+  const enteredMessengerFee = method === "messenger" && body.messengerFee !== undefined && body.messengerFee !== "" ? Number(body.messengerFee) : NaN;
+  if (method === "messenger" && !Number.isFinite(enteredMessengerFee) && !Number.isFinite(booking.delivery?.fullFee)) return Response.json({ error: "กรุณาระบุค่าส่งแมสเซนเจอร์" }, { status: 400 });
   const plans = products.map(product => planFor(settings, start, end, method, returnMethod, product.gapDays ?? settings.schedule.gap[returnMethod]));
   const plan = plans.reduce((longest, current) => current.ready > longest.ready ? current : longest, plans[0]);
   const items = inputs.map(input => { const product = products.find(item => item.id === input.id)!; const variant = product.variants?.find(item => item.id === input.variantId); const previous = booking.items.find(item => item.id === product.id && item.variantId === input.variantId); return { id: product.id, ...(variant ? { variantId: variant.id, color: variant.color, size: variant.size } : {}), name: product.thai || product.name, sku: product.sku || "", image: product.images?.[0] || product.image || "", dailyRate: product.dailyRate, ...(previous?.unitSku ? { unitSku: previous.unitSku } : {}), rentalPrice: input.rental ?? priceFor(effectivePricing(product, settings.rentalPricing, settings.extraDayRates), days), depositPrice: input.deposit ?? product.deposit ?? 0, quantity: input.quantity, note: input.note || "", stock: variant ? (product.units || []).filter(unit => unit.variantId === variant.id && unit.status !== "unavailable" && unit.status !== "retired").length : product.stock ?? 1 }; });
@@ -67,17 +71,18 @@ export async function POST(request: Request) {
   const discountPercent = booking.quote?.discountPercent || 0, discountAmount = Math.round(calculatedRental * discountPercent / 100 * 100) / 100, discountedRental = Math.max(0, Math.round((calculatedRental - discountAmount) * 100) / 100);
   const rental = typeof body.rental === "number" && Number.isFinite(body.rental) && body.rental >= 0 ? Math.round(body.rental * 100) / 100 : discountedRental;
   const deposit = typeof body.deposit === "number" && Number.isFinite(body.deposit) && body.deposit >= 0 ? Math.round(body.deposit * 100) / 100 : calculatedDeposit;
-  const shipping = method === "messenger" ? 0 : typeof body.shipping === "number" && Number.isFinite(body.shipping) && body.shipping >= 0 ? Math.round(body.shipping * 100) / 100 : (booking.quote?.shipping ?? booking.deliveryFee ?? 0);
+  const fullMessengerFee = method === "messenger" ? (Number.isFinite(enteredMessengerFee) && enteredMessengerFee >= 0 ? enteredMessengerFee : booking.delivery?.fullFee) : undefined;
+  const messengerDelivery = fullMessengerFee === undefined ? undefined : { ...messengerCharge(fullMessengerFee, items.reduce((sum, item) => sum + (item.quantity || 1), 0)), inBill: true };
+  const shipping = method === "messenger"
+    ? messengerDelivery?.fee ?? 0
+    : typeof body.shipping === "number" && Number.isFinite(body.shipping) && body.shipping >= 0 ? Math.round(body.shipping * 100) / 100 : (booking.quote?.shipping ?? booking.deliveryFee ?? 0);
   const details = { name: typeof body.name === "string" ? body.name.trim().slice(0, 120) : booking.name || "", phone: typeof body.phone === "string" ? body.phone.trim().slice(0, 40) : booking.phone || "", address: typeof body.address === "string" ? body.address.trim().slice(0, 500) : booking.address || "", pin: typeof body.pin === "string" ? body.pin.trim().slice(0, 500) : booking.pin || "", note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : booking.note || "", method };
   const shippingOption = settings.shippingOptions.find(option => option.id === method);
   const shippingRecord = method === "pickup"
     ? { label: "รับเองที่ร้าน", base: 0, discount: 0 }
     : method === "messenger"
-      ? { label: "แมสเซนเจอร์ (Grab / LINE MAN)", base: 0, discount: 0 }
+      ? { label: "แมสเซนเจอร์ (Grab / LINE MAN)", base: messengerDelivery?.fullFee ?? shipping, discount: messengerDelivery?.discount ?? 0 }
       : { label: shippingOption?.label || method, base: shipping, discount: 0 };
-  const enteredMessengerFee = method === "messenger" && body.messengerFee !== undefined && body.messengerFee !== "" ? Number(body.messengerFee) : NaN;
-  const fullMessengerFee = method === "messenger" ? (Number.isFinite(enteredMessengerFee) && enteredMessengerFee >= 0 ? enteredMessengerFee : booking.delivery?.fullFee) : undefined;
-  const messengerDelivery = fullMessengerFee === undefined ? undefined : { ...messengerCharge(fullMessengerFee, items.reduce((sum, item) => sum + (item.quantity || 1), 0)), inBill: false };
   const saveMessengerDelivery = () => messengerDelivery
     ? bookings.updateOne({ _id: booking._id }, { $set: { delivery: messengerDelivery } })
     : method !== "messenger" ? bookings.updateOne({ _id: booking._id }, { $unset: { delivery: "" } }) : Promise.resolve();
@@ -99,10 +104,14 @@ export async function POST(request: Request) {
     booking.lineUserId = pendingCustomerId;
   }
   if (difference < 0 && !booking.lineUserId) return Response.json({ error: "รายการนี้ยังไม่เชื่อม LINE จึงยังบันทึกเครดิตส่วนต่างไม่ได้" }, { status: 409 });
-  const extension: Extension | undefined = difference > 0 ? { id: randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: difference, rentalAmount: Math.round((rental - oldRental) * 100) / 100, depositAmount: Math.round((deposit - oldDeposit) * 100) / 100, shippingAmount: Math.round((shipping - oldShipping) * 100) / 100, status: "unpaid", createdAt: now, createdByName: auth.admin.name, billToken: randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "adjustment", awaitingQuoteReview: true, note: "บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า" } : undefined;
+  const pendingAdjustment = pendingAdjustments[0];
+  const extension: Extension | undefined = difference > 0 ? { ...(pendingAdjustment || {}), id: pendingAdjustment?.id || randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: difference, rentalAmount: Math.round((rental - oldRental) * 100) / 100, depositAmount: Math.round((deposit - oldDeposit) * 100) / 100, shippingAmount: Math.round((shipping - oldShipping) * 100) / 100, status: "unpaid", createdAt: pendingAdjustment?.createdAt || now, createdByName: pendingAdjustment?.createdByName || auth.admin.name, billToken: pendingAdjustment?.billToken || randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "adjustment", awaitingQuoteReview: false, note: "บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า" } : undefined;
   const extensions = [extension, penaltyExtension].filter((item): item is Extension => !!item);
+  const nextExtensions = pendingAdjustments.length
+    ? [...(booking.extensions || []).filter(item => !pendingAdjustments.some(pending => pending.id === item.id)), ...extensions]
+    : [...(booking.extensions || []), ...extensions];
   if (difference < 0 && booking.lineUserId) await grantCredit(db, { customerId: booking.lineUserId, amount: Math.abs(difference), reason: "ส่วนต่างจากการแก้ไขสินค้า/วันเช่า", bookingId: booking._id, billToken: booking.billToken, createdBy: auth.admin.email || auth.admin.username, createdByName: auth.admin.name });
-  await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, updatedAt: now, updatedBy: auth.admin.email || auth.admin.username }, ...(extensions.length ? { $push: { extensions: { $each: extensions } } } : {}) });
+  await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, ...(pendingAdjustments.length || extensions.length ? { extensions: nextExtensions } : {}), updatedAt: now, updatedBy: auth.admin.email || auth.admin.username } });
     await saveMessengerDelivery();
   await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} หลังชำระเงิน · ส่วนต่าง ${difference} บาท`, changes });
   return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, difference, credit: difference < 0 ? Math.abs(difference) : 0, extension, penalty: penaltyExtension, lineNotified: false });
