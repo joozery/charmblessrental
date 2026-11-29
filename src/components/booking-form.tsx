@@ -8,7 +8,7 @@ import { Dialog } from "radix-ui";
 import { useStoreSettings } from "@/components/store-settings-provider";
 import { priceFor, tiersOf, type RentalPricing } from "@/lib/pricing";
 import { categoryShippingRuleFor, enabledOptions, freeEligible, shippingFor } from "@/lib/shipping";
-import { addDays, planFor, returnMethods, countUseDays, type ReturnMethod } from "@/lib/schedule";
+import { addDays, isShopClosed, planFor, returnMethods, countUseDays, type ReturnMethod } from "@/lib/schedule";
 import { useToday } from "@/lib/use-today";
 import RentalTimeline from "./rental-timeline";
 import { identityAllowed } from "@/lib/identity";
@@ -75,6 +75,8 @@ export default function BookingForm({ items, initialStart = "", initialEnd = "",
   const billedAs = days > 0 && packageDays.length && !packageDays.includes(days) ? packageDays.find(count => count > days) : undefined;
   const blocked = items.some(item => item.unavailable);
   const plan = days > 0 ? planFor(settings, start, end, method, returnMethod) : null;
+  const plannedShip = plan && isShopClosed(settings.schedule, addDays(start, -plan.lead));
+  const plannedReturn = plan && isShopClosed(settings.schedule, addDays(end, 1));
   const todayKey = useToday();
   const tooSoon = !!plan && !!todayKey && plan.ship < todayKey;
   const requiresDeposit = items.some(item => item.depositRequired || products.find(product => product.id === item.id)?.depositRequired === true);
@@ -157,6 +159,7 @@ export default function BookingForm({ items, initialStart = "", initialEnd = "",
     </>}
     <fieldset><legend>คืนชุดยังไง</legend><div className="booking-return-options">{returnMethods.map(item => <label key={item.key} className={`booking-method ${returnMethod === item.key ? "selected" : ""}`}><input type="radio" name="return" value={item.key} checked={returnMethod === item.key} onChange={() => setReturnMethod(item.key)} /><span><strong>{item.label}</strong><small>ร้านเว้น Gap {settings.schedule.gap[item.key]} วันก่อนรับคิวถัดไป</small></span></label>)}</div></fieldset>
     {plan && <RentalTimeline plan={plan} pickup={method === "pickup"} compact />}
+    {(plannedShip || plannedReturn) && <p className="booking-help" role="status">{plannedShip ? `วันส่งตามรอบเดิมตรงวันหยุด ระบบแนะนำส่งวันที่ ${shortDate(plan!.ship)}` : ""}{plannedShip && plannedReturn ? " · " : ""}{plannedReturn ? `วันคืนเดิมตรงวันหยุด ระบบแนะนำรับคืนวันที่ ${shortDate(plan!.returnDate)}` : ""}</p>}
     {tooSoon && plan && <p className="booking-error">วิธีนี้ร้านต้องส่งล่วงหน้า {plan.lead} วัน (ต้องส่ง {shortDate(plan.ship)} ซึ่งผ่านไปแล้ว) กรุณาเลือกวิธีรับชุดอื่น หรือเลื่อนวันเริ่มใช้งาน</p>}
   </>;
 

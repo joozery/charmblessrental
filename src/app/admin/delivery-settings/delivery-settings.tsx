@@ -23,10 +23,12 @@ function ShippingSettings({ initial, categories }: { initial: { options: Shippin
   const [rows, setRows] = useState<OptionRow[]>(initial.options.map(option => ({ ...option, fee: String(option.fee) })));
   const [free, setFree] = useState({ enabled: initial.free.enabled, minItems: String(initial.free.minItems), discountAmount: String(initial.free.discountAmount ?? 50) });
   const [schedule, setSchedule] = useState(initial.schedule);
+  const [holiday, setHoliday] = useState("");
   const [categoryRules, setCategoryRules] = useState(initial.categoryRules);
   const dayInput = (value: number, change: (value: number) => void, label: string) => <label>{label}<input type="number" min="0" max="14" step="1" value={value} onChange={event => change(Math.max(0, Math.min(14, Math.round(Number(event.target.value) || 0))))} /></label>;
   const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const set = (index: number, patch: Partial<OptionRow>) => setRows(current => current.map((row, at) => at === index ? { ...row, ...patch } : row));
+  const addHoliday = () => { if (holiday && !schedule.closedDates.includes(holiday)) setSchedule({ ...schedule, closedDates: [...schedule.closedDates, holiday].sort() }); setHoliday(""); };
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(""); setNotice(""); setBusy(true);
     try {
@@ -64,6 +66,10 @@ function ShippingSettings({ initial, categories }: { initial: { options: Shippin
     <h2>ระยะเวลาจัดส่งและ Gap</h2>
     <p>ใช้กันคิวและแสดงในปฏิทินหน้าสินค้า: ร้านส่งล่วงหน้าก่อนวันเริ่มใช้งาน · ลูกค้าส่งคืนวันถัดจากวันใช้งานวันสุดท้าย · เว้น Gap ไว้รับของ ตรวจ และซัก ก่อนรับคิวใหม่</p>
     <div className="delivery-grid">{dayInput(schedule.pickupLead, pickupLead => setSchedule({ ...schedule, pickupLead }), "รับที่ร้าน: เตรียมล่วงหน้า (วัน)")}{dayInput(schedule.messengerLead, messengerLead => setSchedule({ ...schedule, messengerLead }), "แมส: ส่งล่วงหน้า (วัน)")}{returnMethods.map(item => <span key={item.key}>{dayInput(schedule.gap[item.key], value => setSchedule({ ...schedule, gap: { ...schedule.gap, [item.key]: value } as Record<ReturnMethod, number> }), `Gap เมื่อ${item.label} (วัน)`)}</span>)}</div>
+    <h2>วันหยุดร้าน</h2>
+    <p>วันเช่าจริงยังจองได้ แต่ระบบจะเลื่อนวันจัดส่งไปวันเปิดก่อนหน้า และเลื่อนวันรับคืนไปวันเปิดถัดไปโดยอัตโนมัติ</p>
+    <div className="delivery-inline"><input type="date" value={holiday} onChange={event => setHoliday(event.target.value)} /><Button type="button" variant="outline" disabled={!holiday} onClick={addHoliday}>เพิ่มวันหยุด</Button></div>
+    {schedule.closedDates.length > 0 && <div className="shipping-rows">{schedule.closedDates.map(day => <div className="shipping-row" key={day}><strong>{day}</strong><button type="button" className="shipping-remove" onClick={() => setSchedule({ ...schedule, closedDates: schedule.closedDates.filter(value => value !== day) })}>ลบ</button></div>)}</div>}
     <p className="delivery-help">ตัวอย่าง: ใช้งาน 19–28 พ.ย. ส่ง Flash ({rows.find(row => row.standard)?.leadDays ?? 3} วัน) คืนพัสดุ → {(() => { const plan = planRental("2026-11-19", "2026-11-28", rows.find(row => row.standard)?.leadDays ?? 3, schedule.gap.parcel); const d = (day: string) => `${Number(day.slice(8))}/${Number(day.slice(5, 7))}`; return `ส่ง ${d(plan.ship)} · คืน ${d(plan.returnDate)} · รับคิวใหม่ได้ ${d(plan.ready)}`; })()}</p>
     <h2>โปรส่งฟรี</h2>
     <label className="delivery-check"><input type="checkbox" checked={free.enabled} onChange={event => setFree({ ...free, enabled: event.target.checked })} />เปิดโปรส่วนลดค่าส่ง</label>
