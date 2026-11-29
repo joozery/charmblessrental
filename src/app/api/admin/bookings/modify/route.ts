@@ -34,8 +34,16 @@ export async function POST(request: Request) {
   const penaltyAmount = body.penalty?.amount === undefined || body.penalty?.amount === "" ? 0 : Number(body.penalty.amount);
   const penaltyReason = typeof body.penalty?.reason === "string" ? body.penalty.reason.trim().slice(0, 500) : "";
   if (body.penalty && (!Number.isFinite(penaltyAmount) || penaltyAmount <= 0 || penaltyAmount > 1000000 || !penaltyReason)) return Response.json({ error: "กรุณาระบุค่าปรับและเหตุผลให้ถูกต้อง" }, { status: 400 });
-  const settings = await getStoreSettings(), products = await db.collection<Product>("products").find({ id: { $in: inputs.map(item => item.id) }, active: { $ne: false } }).toArray();
-  if (products.length !== inputs.length) return Response.json({ error: "มีสินค้าที่ไม่พร้อมให้เช่า" }, { status: 409 });
+  const settings = await getStoreSettings(), requestedProductIds = new Set(inputs.map(item => item.id)), foundProducts = await db.collection<Product>("products").find({ id: { $in: [...requestedProductIds] }, active: { $ne: false } }).toArray();
+  // Older admin bookings can outlive a product catalog cleanup. Keep editing them
+  // possible by rebuilding the minimum product shape from the booking snapshot;
+  // availability still checks other bookings and excludes this booking below.
+  const products = [...foundProducts, ...[...requestedProductIds].filter(id => !foundProducts.some(product => product.id === id)).map(id => {
+    const source = booking.items.find(item => item.id === id);
+    const variantId = inputs.find(item => item.id === id && item.variantId)?.variantId;
+    return { id, name: source?.name || source?.sku || `สินค้า ${id}`, thai: source?.name || source?.sku || `สินค้า ${id}`, category: "", color: "", dailyRate: source?.dailyRate ?? null, image: source?.image || "", images: source?.image ? [source.image] : [], tag: "", description: "", active: true, stock: 1, deposit: source?.depositPrice ?? 0, variants: variantId ? [{ id: variantId, color: source?.color || "", size: source?.size || "", images: source?.image ? [source.image] : [], stock: 1 }] : undefined } as Product;
+  })];
+  if (products.length !== requestedProductIds.size) return Response.json({ error: "มีสินค้าที่ไม่พร้อมให้เช่า" }, { status: 409 });
   for (const product of products) { for (const input of inputs.filter(item => item.id === product.id)) { const variant = product.variants?.find(item => item.id === input.variantId); if (product.variants?.length && (!input.variantId || !variant)) return Response.json({ error: `${product.thai || product.name} กรุณาเลือกสีหรือไซซ์` }, { status: 400 }); const full = (await adminUseQueue(db, product.id, body.start as string, addDays(body.end as string, 1), booking._id, input.variantId)).find(item => item.remaining < input.quantity); if (full) return Response.json({ error: `${product.thai || product.name} มีสินค้าไม่พอในวันที่ ${full.date}` }, { status: 409 }); } }
   const returnMethod: ReturnMethod = body.returnMethod === "parcel" || body.returnMethod === "messenger" || body.returnMethod === "shop" ? body.returnMethod : booking.schedule?.returnMethod || "parcel";
   const start = body.start as string, end = body.end as string;

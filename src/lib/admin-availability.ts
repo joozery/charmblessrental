@@ -15,7 +15,9 @@ export async function adminUseQueue(db: Db, productId: number, from: string, to:
     legacyHolds(db, from, to, productId),
   ]);
   const variant = product?.variants?.some(row => row.id === variantId) ? variantId : undefined;
-  const stock = variant
+  const stock = !product
+    ? 1
+    : variant
     ? (product?.units || []).filter(unit => unit.variantId === variant && unit.status !== "unavailable" && unit.status !== "retired").length
     : product?.variants?.length
       ? (product.units || []).filter(unit => unit.status !== "unavailable" && unit.status !== "retired").length
