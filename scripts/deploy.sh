@@ -36,6 +36,20 @@ rm "$WORK/app/.env.local"
 echo "▸ upload $RELEASE"
 # Only the top-level node_modules is left out: .next/node_modules holds links the server needs,
 # and macOS tar's --exclude would drop it too, so move the folders aside instead.
+# Turbopack writes absolute links from .next/node_modules to the build workspace.
+# Convert those links to release-relative links before archiving; otherwise the
+# temporary build directory disappears after deploy and server rendering fails.
+while IFS= read -r link; do
+  target=$(readlink "$link")
+  case "$target" in
+    "$WORK/app/node_modules/"*)
+      package_path="${target#"$WORK/app/node_modules/"}"
+      relative_target=$(realpath --relative-to="$(dirname "$link")" "$WORK/app/node_modules/$package_path")
+      rm "$link"
+      ln -s "$relative_target" "$link"
+      ;;
+  esac
+done < <(find "$WORK/app/.next/node_modules" -type l 2>/dev/null)
 mv "$WORK/app/node_modules" "$WORK/app/.next/cache" "$WORK/"
 COPYFILE_DISABLE=1 tar -C "$WORK/app" -czf "$WORK/release.tgz" .
 scp -q "$WORK/release.tgz" "$HOST:/tmp/$RELEASE.tgz"
