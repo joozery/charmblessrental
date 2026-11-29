@@ -13,7 +13,7 @@ import type { Extension } from "@/lib/extension";
 import { messengerCharge } from "@/lib/delivery";
 
 type InputItem = { id: number; variantId?: string; quantity: number; rental?: number; deposit?: number; note?: string };
-type BookingItem = { id: number; variantId?: string; color?: string; size?: string; name: string; sku: string; image: string; dailyRate: number | null; unitSku?: string; quantity?: number; depositPrice?: number; rentalPrice?: number | null };
+type BookingItem = { id: number; variantId?: string; color?: string; size?: string; name: string; sku: string; image: string; dailyRate: number | null; unitSku?: string; quantity?: number; stock?: number; depositPrice?: number; rentalPrice?: number | null };
 type Booking = { _id: string; status: string; name?: string; phone?: string; address?: string; pin?: string; note?: string; payment?: "unpaid" | "paid"; lineUserId?: string; lineOa?: string; billToken?: string; start: string; end: string; days: number; method: string; deliveryFee?: number; delivery?: { fullFee?: number; fee?: number; discount?: number; itemCount?: number; inBill?: boolean }; estimatedTotal?: number | null; returned?: object; shipment?: object; schedule?: ReturnType<typeof scheduleRecord>; items: BookingItem[]; quote?: { rental?: number; deposit?: number; shipping?: number; rentalBeforeDiscount?: number; discountAmount?: number; discountPercent?: number; discountLabel?: string; discountCode?: string }; extensions?: Extension[] };
 const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
