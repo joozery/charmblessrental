@@ -1,11 +1,12 @@
 // Server-only: reads a transfer slip's QR code through Slip2Go, which asks the bank for the real transaction.
-// SLIP2GO_SECRET_KEY is the secret key from Slip2Go → API Connect → Authentication; SLIP2GO_API_URL only overrides the API address.
+// The secret key (Slip2Go → API Connect → Authentication) is set in the admin → ตั้งค่า Slip2Go; see slip2go-settings.ts.
 // Every call costs a token, so callers cap how often one bill may try.
+import { getSlip2goConfig } from "@/lib/slip2go-settings";
 export type SlipCheck =
   | { ok: true; transRef: string; amount: number; dateTime: string; senderName: string; receiverName: string; receiverAccounts: string[]; raw: string }
   | { ok: false; reason: string; raw?: string; retry?: boolean };
 
-export const slip2goConfigured = () => !!process.env.SLIP2GO_SECRET_KEY;
+export { slip2goConfigured } from "@/lib/slip2go-settings";
 
 // Codes for "this slip is a real transaction"; anything else (not found, fraud, duplicate) is a failed check.
 const foundCodes = new Set(["200000", "200200"]);
@@ -23,7 +24,7 @@ const accountStrings = (value: unknown, out: string[] = []): string[] => {
 // Slip2Go remembers every slip it is shown, even one it could not find, so a re-check of the same slip must turn
 // checkDuplicate off and rely on the shop's own transRef check instead.
 export async function checkSlip(image: Uint8Array, contentType: string, checkDuplicate = true): Promise<SlipCheck> {
-  const url = process.env.SLIP2GO_API_URL || "https://connect.slip2go.com", key = process.env.SLIP2GO_SECRET_KEY;
+  const { url, key } = await getSlip2goConfig();
   if (!key) return { ok: false, reason: "ยังไม่ได้ตั้งค่า Slip2Go" };
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(image)], { type: contentType }), contentType === "image/png" ? "slip.png" : "slip.jpg");

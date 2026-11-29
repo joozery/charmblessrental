@@ -42,6 +42,7 @@ export default function AdminChrome({ user, counts, logo = "", children }: {
     { href: "/admin/commissions", title: "สรุปบิลตามแอดมิน", description: "บิลและยอดของแต่ละแอดมิน สำหรับคิดค่าคอม", icon: "users" as const, count: null as number | null, permission: "finance" as Permission },
     { href: "/admin/store-settings", title: "ตั้งค่าหน้าร้าน", description: "ข้อความและช่องทางติดต่อหน้าร้าน", icon: "sliders" as const, count: null as number | null, permission: "settings" as Permission },
     { href: "/admin/rental-document-settings", title: "ตั้งค่าใบรายละเอียดการเช่า", description: "บัญชีชำระเงินและข้อมูลส่งคืน", icon: "payment" as const, count: null as number | null, permission: "settings" as Permission },
+    { href: "/admin/slip2go-settings", title: "ตั้งค่า Slip2Go", description: "Secret key สำหรับตรวจสลิปอัตโนมัติ", icon: "payment" as const, count: null as number | null, permission: "settings" as Permission },
     { href: "/admin/products", title: "จัดการสินค้า", description: "คอลเลกชันและสินค้าให้เช่า", icon: "grid" as const, count: counts.products, permission: "products" as Permission },
     { href: "/admin/rental-pricing", title: "ราคาเช่า", description: "ราคาตามจำนวนวัน 1 / 3 / 5 / 7 วัน", icon: "payment" as const, count: null as number | null, permission: "products" as Permission },
     { href: "/admin/delivery-settings", title: "ค่าจัดส่ง", description: "ค่าส่งแมสตามระยะทางจากร้าน", icon: "delivery" as const, count: null as number | null, permission: "settings" as Permission },
@@ -51,7 +52,7 @@ export default function AdminChrome({ user, counts, logo = "", children }: {
   ].filter(item => allowed(item.permission));
   const navigationGroups = [
     { label: "ภาพรวม", items: navigation.filter(item => ["/admin", "/admin/rentals", "/admin/bookings", "/admin/to-ship", "/admin/to-return", "/admin/customers", "/admin/identity", "/admin/preparation"].includes(item.href)) },
-    { label: "จัดการร้าน", items: navigation.filter(item => ["/admin/finance", "/admin/commissions", "/admin/store-settings", "/admin/products", "/admin/rental-pricing", "/admin/discounts", "/admin/delivery-settings", "/admin/availability"].includes(item.href)) },
+    { label: "จัดการร้าน", items: navigation.filter(item => ["/admin/finance", "/admin/commissions", "/admin/store-settings", "/admin/products", "/admin/rental-pricing", "/admin/discounts", "/admin/delivery-settings", "/admin/slip2go-settings", "/admin/availability"].includes(item.href)) },
     { label: "เอกสารการเช่า", items: navigation.filter(item => item.href === "/admin/rental-document-settings") },
     { label: "ทีมงาน", items: navigation.filter(item => ["/admin/admins", "/admin/activity"].includes(item.href)) },
   ].filter(group => group.items.length);

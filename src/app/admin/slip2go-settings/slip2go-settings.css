@@ -1,0 +1,41 @@
+.s2g{display:grid;gap:16px}
+.s2g-hero{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px 22px;border:1px solid #dfe3e8;border-radius:12px;background:#fff}
+.s2g-hero.is-on{border-color:#cfe8d8;background:linear-gradient(90deg,#f3faf5,#fff 60%)}
+.s2g-state{display:flex;align-items:center;gap:14px;min-width:0}
+.s2g-dot{flex:none;width:12px;height:12px;border-radius:50%;background:#c4c9d2;box-shadow:0 0 0 5px #eef0f3}
+.is-on .s2g-dot{background:#3f9d63;box-shadow:0 0 0 5px #dcf0e3}
+.s2g-state strong{display:block;color:#17202e;font-size:15px;font-weight:650}
+.s2g-state span{display:block;margin-top:3px;color:#667085;font-size:12px;line-height:1.5}
+.s2g-state code{padding:2px 7px;border-radius:6px;background:#eef0f3;color:#344054;font-size:12px;letter-spacing:.3px}
+.s2g-pill{flex:none;padding:5px 12px;border-radius:999px;background:#eef0f3;color:#667085;font-size:11px;font-weight:600}
+.is-on .s2g-pill{background:#dcf0e3;color:#2f7d4d}
+.s2g-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,320px);gap:16px;align-items:start}
+.s2g-card{padding:22px;border:1px solid #dfe3e8;border-radius:12px;background:#fff}
+.s2g-card h2{margin:0 0 4px;color:#202938;font-size:15px;font-weight:600}
+.s2g-card>p{margin:0 0 18px;color:#667085;font-size:12px;line-height:1.7}
+.s2g-form{display:grid;gap:18px}
+.s2g-field{display:grid;gap:6px;color:#344054;font-size:13px;font-weight:550}
+.s2g-field small{color:#98a2b3;font-size:11px;font-weight:400;line-height:1.5}
+.s2g-input{display:flex;gap:8px}
+.s2g-input input{flex:1;min-width:0;min-height:42px;padding:9px 12px;border:1px solid #d0d5dd;border-radius:9px;background:#fff;color:#202938;font:inherit;font-size:13px}
+.s2g-input input:focus{outline:2px solid #dfb6c7;outline-offset:1px;border-color:#c98aa4}
+.s2g-input button{flex:none;min-height:42px;padding:0 14px;border:1px solid #d0d5dd;border-radius:9px;background:#fff;color:#475467;font-size:12px}
+.s2g-input button:hover{background:#f9fafb}
+.s2g-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:16px;border-top:1px solid #eef0f3}
+.s2g-remove{border:0!important;background:none!important;color:#b42318;font-size:12px;text-decoration:underline;text-underline-offset:3px}
+.s2g-steps{display:grid;gap:14px;margin:0;padding:0;list-style:none;counter-reset:step}
+.s2g-steps li{position:relative;padding-left:34px;color:#475467;font-size:12px;line-height:1.7;counter-increment:step}
+.s2g-steps li::before{content:counter(step);position:absolute;left:0;top:0;display:grid;place-items:center;width:23px;height:23px;border-radius:50%;background:#f8edf2;color:#79516c;font-size:11px;font-weight:650}
+.s2g-steps b{display:block;color:#202938;font-size:13px;font-weight:600}
+.s2g-note{margin-top:16px;padding:12px 14px;border-radius:9px;background:#f8f7f9;color:#667085;font-size:11px;line-height:1.7}
+@media(max-width:820px){.s2g-grid{grid-template-columns:1fr}.s2g-hero{align-items:flex-start;flex-direction:column}}
+
+.s2g-usage-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.s2g-usage-head h2{margin:0}
+.s2g-usage-head button{padding:6px 12px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;color:#475467;font-size:12px}.s2g-usage-head button:hover{background:#f9fafb}
+.s2g-meter{display:flex;align-items:baseline;gap:8px}.s2g-meter strong{color:#17202e;font-size:34px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.1}.s2g-meter span{color:#667085;font-size:13px}
+.s2g-meter strong.is-low,.s2g-facts small.is-low{color:#b42318}
+.s2g-bar{height:8px;margin-top:12px;overflow:hidden;border-radius:999px;background:#eef0f3}.s2g-bar i{display:block;height:100%;border-radius:inherit;background:#3f9d63;transition:width .3s}.s2g-bar i.is-low{background:#d92d20}
+.s2g-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0 0;padding-top:16px;border-top:1px solid #eef0f3}
+.s2g-facts dt{color:#98a2b3;font-size:11px}.s2g-facts dd{margin:3px 0 0;color:#202938;font-size:13px;font-weight:600}.s2g-facts small{color:#667085;font-size:11px;font-weight:400}
+.s2g-usage-error{margin:0;color:#667085;font-size:12px}
+@media(max-width:820px){.s2g-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}

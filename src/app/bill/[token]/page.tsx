@@ -75,7 +75,7 @@ async function Content({ params }: PageProps) {
   const billQr = !paid && !row.waitlist && row.status !== "cancelled" ? qrFor(extensionBill ? token : row.billToken, billAmount) : "";
   const shownQuote = mainQr ? { ...quote, qrImage: mainQr } : quote;
   // Customers attach the transfer slip here when the shop has Slip2Go set up; otherwise they send it on LINE.
-  const slipCheck = !paid && !row.waitlist && !!row.quote && row.status !== "cancelled" && slip2goConfigured();
+  const slipCheck = !paid && !row.waitlist && !!row.quote && row.status !== "cancelled" && await slip2goConfigured();
   const lastSlip = slipCheck ? await (await paymentSlips(await database())).findOne(extensionBill ? { bookingId: String(row._id), billToken: token } : { bookingId: String(row._id), $or: [{ billToken: token }, { billToken: { $exists: false } }] }, { projection: { status: 1, reason: 1 }, sort: { createdAt: -1 } }) : null;
   const slipState: SlipState = lastSlip && (lastSlip.status === "review" || lastSlip.status === "rejected" || lastSlip.status === "checking") ? { status: lastSlip.status, reason: lastSlip.reason } : null;
   return <main className="bill-page">

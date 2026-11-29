@@ -16,7 +16,7 @@ const maxBytes = 5 * 1024 * 1024, triesPerDay = 6;
 // one of the shop's accounts and never used before, marks the bill paid. Anything else is kept for the shop to check.
 export async function POST(request: Request, ctx: RouteContext<"/api/bill/[token]/slip">) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
-  if (!slip2goConfigured()) return Response.json({ error: "ร้านยังไม่เปิดตรวจสลิปออนไลน์ กรุณาส่งสลิปทาง LINE" }, { status: 503 });
+  if (!await slip2goConfigured()) return Response.json({ error: "ร้านยังไม่เปิดตรวจสลิปออนไลน์ กรุณาส่งสลิปทาง LINE" }, { status: 503 });
   const { token } = await ctx.params;
   if (!/^[\w-]{20,40}$/.test(token)) return Response.json({ error: "ลิงก์ไม่ถูกต้อง" }, { status: 400 });
   const file = (await request.formData().catch(() => null))?.get("slip");
