@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Icon } from "@/components/ui/icon";
 import { Dialog } from "radix-ui";
@@ -35,10 +35,17 @@ export default function FinanceTransactions({ initial, today, totals: initialTot
   const [note, setNote] = useState("");
   const [bookingId, setBookingId] = useState("");
   const [images, setImages] = useState<File[]>([]);
+  const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [preview, setPreview] = useState<string | null>(null);
   const [voiding, setVoiding] = useState<{ id: string; reason: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const urls = images.map(file => URL.createObjectURL(file));
+    setImagePreviews(urls);
+    return () => urls.forEach(url => URL.revokeObjectURL(url));
+  }, [images]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setSaving(true); setError("");
@@ -78,6 +85,7 @@ export default function FinanceTransactions({ initial, today, totals: initialTot
       <label className="finance-entry-images">รูปหลักฐาน<input type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={saving || images.length >= 3} onChange={event => { const selected = Array.from(event.target.files || []).slice(0, 3 - images.length); setImages(current => [...current, ...selected]); event.currentTarget.value = ""; }} /><small>{images.length ? `เลือกแล้ว ${images.length}/3 รูป · ระบบแปลงเป็น WebP อัตโนมัติ` : "สูงสุด 3 รูป · ไม่เกิน 5 MB/รูป"}</small></label>
       <button type="submit" disabled={saving}><Icon name="plus" />{saving ? "กำลังบันทึก…" : "เพิ่มรายการ"}</button>
     </form>
+    {imagePreviews.length > 0 && <div className="finance-evidence-thumbs finance-entry-image-previews" aria-label="ตัวอย่างรูปหลักฐานที่เลือก">{imagePreviews.map((url, index) => <span key={url}><button type="button" onClick={() => setPreview(url)} aria-label={`ดูรูปที่เลือก ${index + 1}`}><img src={url} alt={`รูปที่เลือก ${index + 1}`} /></button><button type="button" onClick={() => setImages(current => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`ลบรูปที่เลือก ${index + 1}`}>×</button></span>)}</div>}
     {error && <p className="finance-error" role="alert">{error}</p>}
     <div className="finance-ledger-list-head"><h3>รายการในช่วงวันที่นี้</h3><span>{total.toLocaleString("th-TH")} รายการ · หน้า {page}/{pageCount}</span></div>
     {transactions.length ? <div className="finance-ledger-table-wrap"><table className="finance-ledger-table"><thead><tr><th>วันที่</th><th>ประเภท</th><th>หมวดหมู่</th><th>หมายเหตุ</th><th>จำนวนเงิน</th><th><span className="admin-sr-only">จัดการ</span></th></tr></thead><tbody>{transactions.map(row => <tr key={row._id} className={row.voided ? "is-void" : undefined}><td>{dateLabel(row.date)}</td><td><span className={`finance-ledger-badge ${row.type === "income" ? "is-income" : "is-expense"}`}>{row.type === "income" ? "รายรับ" : "รายจ่าย"}</span></td><td>{row.category}</td><td>{row.note || "—"}{row.bookingId && <> · <Link href={`/admin/bookings?id=${encodeURIComponent(row.bookingId)}`}>{row.bookingId}</Link></>}<span className="finance-ledger-meta">{sourceLabel[row.source || "manual"]} · {row.createdByName || row.createdBy || "—"}{row.voided && ` · ยกเลิกโดย ${row.voided.byName}: ${row.voided.reason}`}</span>{row.attachments?.length ? <div className="finance-evidence-thumbs">{row.attachments.map((url, index) => <button type="button" key={url} onClick={() => setPreview(url)} aria-label={`ดูรูปหลักฐานที่ ${index + 1}`}><img src={url} alt={`หลักฐานที่ ${index + 1}`} /></button>)}</div> : null}</td><td className={`is-${row.type}`}>{row.type === "income" ? "+" : "−"}{money(row.amount)}</td><td className="finance-ledger-actions">{!row.voided && (row.source || "manual") === "manual" && (voiding?.id === row._id ? <span className="finance-void-form"><input autoFocus value={voiding.reason} maxLength={300} placeholder="เหตุผลที่ยกเลิก" onChange={event => setVoiding({ id: row._id, reason: event.target.value })} /><button type="button" disabled={saving || !voiding.reason.trim()} onClick={voidRow}>ยืนยัน</button><button type="button" disabled={saving} onClick={() => setVoiding(null)}>ปิด</button></span> : <button type="button" onClick={() => setVoiding({ id: row._id, reason: "" })}>ยกเลิกรายการ</button>)}</td></tr>)}</tbody></table></div> : <p className="finance-empty">ยังไม่มีรายการรายรับหรือรายจ่ายในช่วงนี้</p>}

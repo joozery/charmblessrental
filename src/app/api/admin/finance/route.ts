@@ -4,6 +4,7 @@ import { database } from "@/lib/mongodb";
 import { audit } from "@/lib/audit";
 import { ledgerDate, transactions, validDay, type FinanceTransaction } from "@/lib/finance";
 import { imageType, uploadProductImage } from "@/lib/r2";
+import sharp from "sharp";
 
 // Deposits are not listed: they are recorded on payment and refunded from the booking, outside this ledger.
 const categories = { income: ["ค่าเช่า", "ค่าจัดส่ง", "ค่าปรับ", "อื่น ๆ"], expense: ["ซื้อสินค้า", "ค่าซ่อมแซม", "ค่าแพ็กของ", "ค่าโฆษณา", "ค่าเดินทาง", "ค่าสาธารณูปโภค", "อื่น ๆ"] };
@@ -39,8 +40,13 @@ export async function POST(request: Request) {
   const attachments: string[] = [];
   for (const file of files) {
     const bytes = Buffer.from(await file.arrayBuffer()), contentType = imageType(bytes);
-    if (contentType !== "image/webp") return Response.json({ error: "รูปหลักฐานต้องเป็น WebP หลังจากแปลงรูปแล้ว" }, { status: 400 });
-    attachments.push(await uploadProductImage(bytes, contentType, "evidence"));
+    if (!contentType) return Response.json({ error: "รองรับรูป JPG, PNG หรือ WebP เท่านั้น" }, { status: 400 });
+    try {
+      const webp = await sharp(bytes).rotate().resize({ width: 2400, height: 2400, fit: "inside", withoutEnlargement: true }).webp({ quality: 86 }).toBuffer();
+      attachments.push(await uploadProductImage(webp, "image/webp", "evidence"));
+    } catch {
+      return Response.json({ error: "ไม่สามารถแปลงรูปหลักฐานเป็น WebP ได้" }, { status: 400 });
+    }
   }
   const bookingId = typeof rawBookingId === "string" ? rawBookingId.trim().toUpperCase() : "";
   if (bookingId && !await db.collection<{ _id: string }>("bookingRequests").findOne({ _id: bookingId }, { projection: { _id: 1 } })) return Response.json({ error: "ไม่พบเลขที่คำขอที่ระบุ" }, { status: 404 });
