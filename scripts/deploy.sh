@@ -7,6 +7,10 @@
 set -euo pipefail
 
 HOST="${DEPLOY_HOST:-root@187.127.125.120}"
+SSH_ARGS=()
+if [ -n "${DEPLOY_KEY_FILE:-}" ]; then
+  SSH_ARGS=(-i "$DEPLOY_KEY_FILE" -o IdentitiesOnly=yes)
+fi
 APP=/var/www/charmblessrental
 RELEASES=/var/www/charmblessrental-releases
 SHARED=/var/www/charmblessrental-shared
@@ -52,10 +56,10 @@ while IFS= read -r link; do
 done < <(find "$WORK/app/.next/node_modules" -type l 2>/dev/null)
 mv "$WORK/app/node_modules" "$WORK/app/.next/cache" "$WORK/"
 COPYFILE_DISABLE=1 tar -C "$WORK/app" -czf "$WORK/release.tgz" .
-scp -q "$WORK/release.tgz" "$HOST:/tmp/$RELEASE.tgz"
+scp -O "${SSH_ARGS[@]}" -q "$WORK/release.tgz" "$HOST:/tmp/$RELEASE.tgz"
 
 echo "▸ install & switch"
-ssh "$HOST" bash -s -- "$APP" "$RELEASES" "$SHARED" "$RELEASE" "$PORT" "$KEEP" <<'REMOTE'
+ssh "${SSH_ARGS[@]}" "$HOST" bash -s -- "$APP" "$RELEASES" "$SHARED" "$RELEASE" "$PORT" "$KEEP" <<'REMOTE'
 set -euo pipefail
 APP=$1 RELEASES=$2 SHARED=$3 RELEASE=$4 PORT=$5 KEEP=$6
 mkdir -p "$RELEASES" "$SHARED"
