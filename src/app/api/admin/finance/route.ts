@@ -2,21 +2,18 @@ import { randomUUID } from "node:crypto";
 import { requireAdmin, sameOrigin } from "@/lib/admin-auth";
 import { database } from "@/lib/mongodb";
 import { audit } from "@/lib/audit";
-import { ledgerDate, transactions, validDay, type FinanceTransaction } from "@/lib/finance";
+import { ledgerDate, transactions, validDay, getFinanceCategories, type FinanceTransaction } from "@/lib/finance";
 import { imageType, uploadProductImage } from "@/lib/r2";
 import sharp from "sharp";
-
-// Deposits are not listed: they are recorded on payment and refunded from the booking, outside this ledger.
-const categories = { income: ["ค่าเช่า", "ค่าจัดส่ง", "ค่าปรับ", "อื่น ๆ"], expense: ["ซื้อสินค้า", "ค่าซ่อมแซม", "ค่าแพ็กของ", "ค่าโฆษณา", "ค่าเดินทาง", "ค่าสาธารณูปโภค", "อื่น ๆ"] };
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
   const auth = await requireAdmin("finance");
   if (auth.error) return auth.error;
   const admin = auth.admin, by = admin.email || admin.username;
+  const db = await database(), available = await getFinanceCategories(db), categories = { income: available.filter(row => row.type === "income").map(row => row.label), expense: available.filter(row => row.type === "expense").map(row => row.label) };
   const isMultipart = request.headers.get("content-type")?.includes("multipart/form-data") ?? false;
   const body = isMultipart ? await request.formData().catch(() => null) : await request.json().catch(() => null);
-  const db = await database();
   const value = (key: string) => body instanceof FormData ? body.get(key) : body?.[key];
   if (value("action") === "void") {
     const id = value("id"), reason = value("reason");

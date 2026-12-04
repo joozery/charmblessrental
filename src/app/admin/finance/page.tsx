@@ -2,15 +2,16 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { Icon } from "@/components/ui/icon";
 import FinanceTransactions from "./finance-transactions";
+import FinanceCategories from "./categories/finance-categories";
 import { pageAdmin } from "@/lib/admin-auth";
 import { database } from "@/lib/mongodb";
-import { deposits, transactions } from "@/lib/finance";
+import { deposits, transactions, getFinanceCategories } from "@/lib/finance";
 import type { BookingPenalty } from "@/lib/penalty";
 import "./finance.css";
 
 export const metadata = { title: "สรุปการเงิน | Charm Bless", robots: { index: false, follow: false } };
 
-type Query = { from?: string | string[]; to?: string | string[]; page?: string | string[] };
+type Query = { from?: string | string[]; to?: string | string[]; page?: string | string[]; transactionType?: string | string[]; category?: string | string[] };
 type Rental = { legacyId: string; customerName?: string; enteredAt?: Date | null; paidAt?: Date | null; legacyStatus?: string; rentalTotal?: number | null; deposit?: number | null; shipping?: number | null; total?: number | null; bankId?: string; slips?: string[] };
 type CurrentBooking = { _id: string; name?: string; status: string; payment?: "unpaid" | "paid"; createdAt: Date; paidAt?: Date | null; estimatedTotal?: number | null; quote?: { rental?: number; deposit?: number; shipping?: number }; penalties?: BookingPenalty[] };
 type Summary = { count: number; rentalTotal: number; deposit: number; shipping: number; total: number; pendingCount: number; pendingTotal: number };
@@ -32,6 +33,8 @@ async function Finance({ searchParams }: { searchParams: Promise<Query> }) {
   const from = validDay(one(query.from)) ? one(query.from) : defaultFrom;
   const to = validDay(one(query.to)) ? one(query.to) : today;
   const reversed = from > to;
+  const transactionType = ["income", "expense"].includes(one(query.transactionType)) ? one(query.transactionType) : "";
+  const selectedCategory = one(query.category);
   const startDate = new Date(`${from}T00:00:00.000Z`);
   const endDate = new Date(`${nextDay(to)}T00:00:00.000Z`);
   const db = await database();
@@ -39,7 +42,10 @@ async function Finance({ searchParams }: { searchParams: Promise<Query> }) {
   const pageSize = 30, requestedPage = Math.max(1, Number.parseInt(one(query.page), 10) || 1);
   const match = reversed ? { _id: { $exists: false } } : { enteredAt: { $gte: startDate, $lt: endDate } };
   const paidMatch = reversed ? { _id: { $exists: false } } : { paidAt: { $gte: startDate, $lt: endDate } };
-  const transactionMatch = reversed ? { _id: { $exists: false } } : { date: { $gte: startDate, $lt: endDate } };
+  const transactionMatch: Record<string, unknown> = reversed ? { _id: { $exists: false } } : { date: { $gte: startDate, $lt: endDate } };
+  if (transactionType) transactionMatch.type = transactionType;
+  if (selectedCategory) transactionMatch.category = selectedCategory;
+  const categoryRows = await getFinanceCategories(db);
   const [summaryResult, paidResult, trend, legacyPaidRows, legacyPendingRows, transactionCount, transactionSummary, transactionRows, currentRows] = await Promise.all([
     rentals.aggregate<Summary>([
       { $match: match },
@@ -108,7 +114,7 @@ async function Finance({ searchParams }: { searchParams: Promise<Query> }) {
     : "conic-gradient(#e8ebef 0 100%)";
 
   return <main className="admin-main finance-page">
-    <header className="finance-header"><div><span className="finance-eyebrow">FINANCIAL OVERVIEW</span><h1>สรุปการเงิน</h1><p>ภาพรวมยอดเช่า ยอดที่มีบันทึกชำระ และเงินมัดจำจากประวัติการเช่า</p></div><form className="finance-date-form" action="/admin/finance" method="get"><label>ตั้งแต่<input type="date" name="from" defaultValue={from} required /></label><span>ถึง</span><label>วันที่<input type="date" name="to" defaultValue={to} required /></label><button type="submit"><Icon name="calendar" />แสดงสรุป</button></form></header>
+    <header className="finance-header"><div><span className="finance-eyebrow">FINANCIAL OVERVIEW</span><h1>สรุปการเงิน</h1><p>ภาพรวมยอดเช่า ยอดที่มีบันทึกชำระ และเงินมัดจำจากประวัติการเช่า</p></div></header>
     {reversed && <p className="finance-error" role="alert">ช่วงวันที่ไม่ถูกต้อง กรุณาเลือกวันเริ่มต้นก่อนวันสิ้นสุด</p>}
     <div className="finance-period-label"><Icon name="calendar" />ช่วงวันที่ {dateLabel(startDate)} – {dateLabel(new Date(`${to}T12:00:00.000Z`))}<span>อิงวันที่ลงข้อมูล</span></div>
     <section className="finance-metrics" aria-label="ตัวเลขสรุปการเงิน">
@@ -117,7 +123,7 @@ async function Finance({ searchParams }: { searchParams: Promise<Query> }) {
       <article className="is-pending"><span className="finance-metric-icon"><Icon name="calendar" /></span><div><span>สถานะรอชำระเงิน</span><strong>{amount(summary.pendingTotal)}</strong><small>{summary.pendingCount.toLocaleString("th-TH")} รายการ · กรองตามวันที่ลงข้อมูล</small></div></article>
     </section>
     <section className="finance-panel finance-penalties" aria-labelledby="finance-penalties-title"><div className="finance-panel-head"><div><span className="finance-eyebrow">RECORDED PENALTIES</span><h2 id="finance-penalties-title">ค่าปรับที่บันทึกหลังรับคืน</h2></div><strong className="finance-penalty-total">{amount(penaltyTotal)}</strong></div>{penaltyRows.length ? <div className="finance-list">{penaltyRows.map(row => <article key={row.id}><div><strong>{row.bookingId} · {row.customerName}</strong><span>{row.reason}</span></div><strong>{amount(row.amount)}</strong></article>)}</div> : <p className="finance-empty">ยังไม่มีค่าปรับที่บันทึกในช่วงนี้</p>}<p className="finance-panel-note">ยอดนี้เป็นค่าปรับที่บันทึกไว้ในบิลเดิม ยังไม่ถือว่าเป็นยอดโอนหรือรายรับที่ได้รับจริง</p></section>
-    <FinanceTransactions initial={transactionRows.map(({ voided, ...row }) => ({ ...row, _id: String(row._id), date: row.date.toISOString(), note: row.note || "", attachments: row.attachments || [], ...(voided ? { voided: { reason: voided.reason, byName: voided.byName, at: voided.at.toISOString() } } : {}) }))} today={today} totals={transactionTotals} total={transactionCount} page={transactionPage} pageCount={transactionPageCount} from={from} to={to} />
+    <FinanceTransactions categories={{ income: categoryRows.filter(row => row.type === "income").map(row => row.label), expense: categoryRows.filter(row => row.type === "expense").map(row => row.label) }} manageCategories={categoryRows} initial={transactionRows.map(({ voided, ...row }) => ({ ...row, _id: String(row._id), date: row.date.toISOString(), note: row.note || "", attachments: row.attachments || [], ...(voided ? { voided: { reason: voided.reason, byName: voided.byName, at: voided.at.toISOString() } } : {}) }))} today={today} totals={transactionTotals} total={transactionCount} page={transactionPage} pageCount={transactionPageCount} from={from} to={to} transactionType={transactionType} category={selectedCategory} />
     <section className="finance-panel finance-deposits" aria-labelledby="finance-deposits-title">
       <div className="finance-panel-head"><div><span className="finance-eyebrow">SECURITY DEPOSITS</span><h2 id="finance-deposits-title">เงินมัดจำชุด</h2></div><span className="finance-panel-caption">แยกจากรายรับ</span></div>
       <div className="finance-ledger-totals"><article><span>ถืออยู่ตอนนี้ (ต้องคืนลูกค้า)</span><strong>{amount(heldTotal)}</strong></article><article><span>รับเงินมัดจำในช่วงนี้</span><strong className="is-income">{amount(depositPeriod?.received)}</strong></article><article><span>คืนแล้ว / หักไว้ในช่วงนี้</span><strong>{amount(depositPeriod?.refunded)} <small>/ {amount(depositPeriod?.deducted)}</small></strong></article></div>

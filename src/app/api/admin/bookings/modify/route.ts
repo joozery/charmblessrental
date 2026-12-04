@@ -19,7 +19,7 @@ const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
-  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; messengerFee?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown } } | null;
+  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; messengerFee?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown }; penalties?: { amount?: unknown; reason?: unknown }[] } | null;
   if (!body || typeof body.id !== "string" || !validDate(body.start) || !validDate(body.end) || (body.end as string) < (body.start as string) || !Array.isArray(body.items) || !body.items.length) return Response.json({ error: "กรุณาระบุวันและสินค้าให้ครบ" }, { status: 400 });
   const rawItems = body.items as Array<Record<string, unknown>>;
   const inputs = rawItems.map(item => ({ id: Number(item?.id), variantId: typeof item?.variantId === "string" ? item.variantId : undefined, quantity: Number(item?.quantity), rental: Number(item?.rental), deposit: Number(item?.deposit) || 0, note: typeof item?.note === "string" ? item.note : "" })).filter(item => Number.isSafeInteger(item.id) && item.id > 0 && Number.isSafeInteger(item.quantity) && item.quantity > 0 && item.quantity <= 50 && Number.isFinite(item.rental) && item.rental >= 0 && Number.isFinite(item.deposit) && item.deposit >= 0) as InputItem[];
@@ -29,11 +29,13 @@ export async function POST(request: Request) {
   if (!booking) return Response.json({ error: "ไม่พบคำขอจองนี้" }, { status: 404 });
   if (booking.shipment) return Response.json({ error: "จัดส่งสินค้าแล้ว แก้ไขสินค้าและวันเช่าไม่ได้ กรุณาใช้ปุ่มขยายวันเช่าแทน" }, { status: 409 });
   const pendingAdjustments = booking.extensions?.filter(item => item.status === "unpaid" && item.chargeType === "adjustment") || [];
-  const blockingUnpaidExtension = booking.extensions?.some(item => item.status === "unpaid" && !(booking.payment === "paid" && item.chargeType === "adjustment"));
+  const pendingPenalties = booking.extensions?.filter(item => item.status === "unpaid" && item.chargeType === "penalty") || [];
+  const blockingUnpaidExtension = booking.extensions?.some(item => item.status === "unpaid" && !(booking.payment === "paid" && (item.chargeType === "adjustment" || item.chargeType === "penalty")));
   if (booking.status === "cancelled" || booking.returned || blockingUnpaidExtension) return Response.json({ error: "รายการนี้ยังแก้ไขไม่ได้ กรุณาจัดการบิลค้างหรือรับคืนสินค้าแล้ว" }, { status: 409 });
-  const penaltyAmount = body.penalty?.amount === undefined || body.penalty?.amount === "" ? 0 : Number(body.penalty.amount);
-  const penaltyReason = typeof body.penalty?.reason === "string" ? body.penalty.reason.trim().slice(0, 500) : "";
-  if (body.penalty && (!Number.isFinite(penaltyAmount) || penaltyAmount <= 0 || penaltyAmount > 1000000 || !penaltyReason)) return Response.json({ error: "กรุณาระบุค่าปรับและเหตุผลให้ถูกต้อง" }, { status: 400 });
+  const penaltyItems = (Array.isArray(body.penalties) ? body.penalties : body.penalty ? [body.penalty] : []).map(item => ({ amount: Number(item?.amount), reason: typeof item?.reason === "string" ? item.reason.trim().slice(0, 500) : "" })).filter(item => item.amount > 0 || item.reason);
+  if (penaltyItems.some(item => !Number.isFinite(item.amount) || item.amount <= 0 || item.amount > 1000000 || !item.reason) || penaltyItems.length > 30) return Response.json({ error: "กรุณาระบุค่าปรับแต่ละรายการและเหตุผลให้ถูกต้อง" }, { status: 400 });
+  const penaltyAmount = Math.round(penaltyItems.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  const penaltyReason = penaltyItems.map(item => item.reason).join(" · ");
   const settings = await getStoreSettings(), requestedProductIds = new Set(inputs.map(item => item.id)), foundProducts = await db.collection<Product>("products").find({ id: { $in: [...requestedProductIds] }, active: { $ne: false } }).toArray();
   // Older admin bookings can outlive a product catalog cleanup. Keep editing them
   // possible by rebuilding the minimum product shape from the booking snapshot;
@@ -72,7 +74,7 @@ export async function POST(request: Request) {
   );
   const itemChanged = JSON.stringify(beforeItems) !== JSON.stringify(afterItems), dateChanged = booking.start !== start || booking.end !== end || booking.days !== days;
   const changeSummary = [itemChanged ? "เปลี่ยนรหัสชุด" : "", dateChanged ? "เปลี่ยนวันเช่า" : ""].filter(Boolean).join(" และ ") || "แก้ไขรายละเอียดคำขอ";
-  const penaltyExtension: Extension | undefined = penaltyAmount > 0 ? { id: randomUUID(), fromEnd: booking.end, toEnd: booking.end, addedDays: 0, amount: Math.round(penaltyAmount * 100) / 100, status: "unpaid", createdAt: now, createdByName: auth.admin.name, billToken: randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "penalty", note: penaltyReason } : undefined;
+  const standalonePenalty: Extension | undefined = penaltyAmount > 0 ? { id: randomUUID(), fromEnd: booking.end, toEnd: booking.end, addedDays: 0, amount: penaltyAmount, penaltyAmount, penaltyReason, penaltyItems, status: "unpaid", createdAt: now, createdByName: auth.admin.name, billToken: randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "penalty", note: penaltyReason } : undefined;
   const nextSkus = new Set(items.map(item => item.unitSku).filter((sku): sku is string => !!sku));
   const releasedSkus = booking.items.map(item => item.unitSku).filter((sku): sku is string => !!sku && !nextSkus.has(sku));
   if (releasedSkus.length) await setUnitStatuses(db, releasedSkus.map(sku => ({ sku, status: "available" as const })));
@@ -98,10 +100,10 @@ export async function POST(request: Request) {
   if (details.method !== "pickup" && !details.address) return Response.json({ error: "กรุณากรอกที่อยู่จัดส่ง" }, { status: 400 });
   if (booking.payment !== "paid") {
     const quote = booking.quote ? { ...booking.quote, rental, deposit, shipping, rentalBeforeDiscount: calculatedRental, discountAmount, discountPercent } : booking.quote;
-    await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, ...(quote ? { quote } : {}), estimatedTotal: rental + deposit + shipping, updatedAt: now, updatedBy: auth.admin.email || auth.admin.username }, ...(penaltyExtension ? { $push: { extensions: penaltyExtension } } : {}) });
+    await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, ...(quote ? { quote } : {}), estimatedTotal: rental + deposit + shipping, updatedAt: now, updatedBy: auth.admin.email || auth.admin.username }, ...(standalonePenalty ? { $push: { extensions: standalonePenalty } } : {}) });
     await saveMessengerDelivery();
     await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} ก่อนชำระเงิน`, changes });
-    return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: rental + deposit + shipping, quote, penalty: penaltyExtension });
+    return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: rental + deposit + shipping, quote, penalty: standalonePenalty });
   }
   const oldRental = booking.quote?.rental || 0, oldDeposit = booking.quote?.deposit || 0, oldShipping = booking.quote?.shipping ?? booking.deliveryFee ?? 0;
   const oldTotal = oldRental + oldDeposit + oldShipping, newTotal = rental + deposit + shipping, difference = Math.round((newTotal - oldTotal) * 100) / 100;
@@ -113,14 +115,21 @@ export async function POST(request: Request) {
   }
   if (difference < 0 && !booking.lineUserId) return Response.json({ error: "รายการนี้ยังไม่เชื่อม LINE จึงยังบันทึกเครดิตส่วนต่างไม่ได้" }, { status: 409 });
   const pendingAdjustment = pendingAdjustments[0];
-  const extension: Extension | undefined = difference > 0 ? { ...(pendingAdjustment || {}), id: pendingAdjustment?.id || randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: difference, rentalAmount: Math.round((rental - oldRental) * 100) / 100, depositAmount: Math.round((deposit - oldDeposit) * 100) / 100, shippingAmount: Math.round((shipping - oldShipping) * 100) / 100, status: "unpaid", createdAt: pendingAdjustment?.createdAt || now, createdByName: pendingAdjustment?.createdByName || auth.admin.name, billToken: pendingAdjustment?.billToken || randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "adjustment", awaitingQuoteReview: false, note: "บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า" } : undefined;
-  const extensions = [extension, penaltyExtension].filter((item): item is Extension => !!item);
-  const nextExtensions = pendingAdjustments.length
-    ? [...(booking.extensions || []).filter(item => !pendingAdjustments.some(pending => pending.id === item.id)), ...extensions]
+  const rentalAmount = Math.round((rental - oldRental) * 100) / 100, depositAmount = Math.round((deposit - oldDeposit) * 100) / 100, shippingAmount = Math.round((shipping - oldShipping) * 100) / 100;
+  const oldPenaltyItems = pendingPenalties.flatMap(item => item.penaltyItems?.length ? item.penaltyItems : item.amount > 0 ? [{ amount: item.amount, reason: item.penaltyReason || item.note || "" }] : []);
+  const combinedPenaltyItems = penaltyItems.length ? penaltyItems : oldPenaltyItems;
+  const combinedPenaltyAmount = Math.round(combinedPenaltyItems.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  const combinedPenaltyReason = combinedPenaltyItems.map(item => item.reason).filter(Boolean).join(" · ");
+  const combinedAmount = Math.round((Math.max(0, difference) + combinedPenaltyAmount) * 100) / 100;
+  const pendingAdditional = [...pendingAdjustments, ...pendingPenalties];
+  const extension: Extension | undefined = combinedAmount > 0 ? { ...(pendingAdjustment || {}), id: pendingAdjustment?.id || randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: combinedAmount, rentalAmount, depositAmount, shippingAmount, ...(combinedPenaltyAmount > 0 ? { penaltyAmount: combinedPenaltyAmount, penaltyItems: combinedPenaltyItems, ...(combinedPenaltyReason ? { penaltyReason: combinedPenaltyReason } : {}) } : {}), status: "unpaid", createdAt: pendingAdjustment?.createdAt || now, createdByName: pendingAdjustment?.createdByName || auth.admin.name, billToken: pendingAdjustment?.billToken || pendingPenalties[0]?.billToken || randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "adjustment", awaitingQuoteReview: false, note: ["บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า", combinedPenaltyReason ? `ค่าปรับ: ${combinedPenaltyReason}` : ""].filter(Boolean).join(" · ") } : undefined;
+  const extensions = [extension].filter((item): item is Extension => !!item);
+  const nextExtensions = pendingAdditional.length
+    ? [...(booking.extensions || []).filter(item => !pendingAdditional.some(pending => pending.id === item.id)), ...extensions]
     : [...(booking.extensions || []), ...extensions];
   if (difference < 0 && booking.lineUserId) await grantCredit(db, { customerId: booking.lineUserId, amount: Math.abs(difference), reason: "ส่วนต่างจากการแก้ไขสินค้า/วันเช่า", bookingId: booking._id, billToken: booking.billToken, createdBy: auth.admin.email || auth.admin.username, createdByName: auth.admin.name });
   await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, ...(pendingAdjustments.length || extensions.length ? { extensions: nextExtensions } : {}), updatedAt: now, updatedBy: auth.admin.email || auth.admin.username } });
     await saveMessengerDelivery();
   await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} หลังชำระเงิน · ส่วนต่าง ${difference} บาท`, changes });
-  return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, difference, credit: difference < 0 ? Math.abs(difference) : 0, extension, penalty: penaltyExtension, lineNotified: false });
+  return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, difference, credit: difference < 0 ? Math.abs(difference) : 0, extension, penalty: extension?.penaltyAmount ? extension : undefined, lineNotified: false });
 }
