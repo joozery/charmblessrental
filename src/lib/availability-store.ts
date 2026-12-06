@@ -2,7 +2,7 @@ import type { Db } from "mongodb";
 import { cache } from "react";
 import { addDays, blockRange, type ScheduleRecord } from "./schedule";
 import { lastUseDay, type Extension } from "./extension";
-import type { QueueBooking, QueueClash } from "./queue";
+import { queueRole, queueRoleLabels, type QueueBooking, type QueueClash, type QueueRole } from "./queue";
 import { legacyHolds, type LegacyHold } from "./legacy-rentals";
 import { inService, stockForVariant, unitsForVariant, unitsOf, type Product } from "./products";
 
@@ -203,8 +203,11 @@ export async function queueClashes(db: Db, rows: ClashRow[]) {
     for (const row of holders) {
       const range = blockRange(row), item = row.items.find(entry => entry.id === id)!;
       for (const date of clashing.filter(day => day >= range.from && day < range.to)) {
-        const others = holders.filter(other => other._id !== row._id && blockRange(other).from <= date && date < blockRange(other).to).map(other => ({ id: other._id, name: other.name || "" }));
-        result.set(row._id, [...(result.get(row._id) || []), { date, item: item.sku || item.name, with: others }]);
+        const roleOf = (booking: ClashRow) => queueRole({ id: booking._id, name: booking.name || "", confirmed: true, ship: blockRange(booking).from, start: booking.start, end: booking.end, returnDate: booking.schedule?.returnDate ?? addDays(booking.end, 1), ready: blockRange(booking).to }, date);
+        const role = roleOf(row) || "use";
+        const mark = (value: QueueRole) => value === "use" ? "🟥" : value === "ship" ? "🟦" : value === "return" ? "🟧" : "🟨";
+        const others = holders.filter(other => other._id !== row._id && blockRange(other).from <= date && date < blockRange(other).to).map(other => { const otherRole = roleOf(other) || "use"; return { id: other._id, name: `${mark(otherRole)} ${queueRoleLabels[otherRole]} · ${other.name || ""}`, role: otherRole }; });
+        result.set(row._id, [...(result.get(row._id) || []), { date, item: `${mark(role)} ${queueRoleLabels[role]} · ${item.sku || item.name}`, role, with: others }]);
       }
     }
   }

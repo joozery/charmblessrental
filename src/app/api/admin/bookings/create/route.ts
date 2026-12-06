@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     ? { label: "แมสเซนเจอร์ (Grab / LINE MAN)", base: messengerDelivery?.fullFee ?? 0, discount: messengerDelivery?.discount ?? 0, fee: messengerDelivery?.fee ?? 0 }
     : body.shippingMode === "manual" && typeof body.shipping === "number"
     ? { label: "Messenger (manual)", base: body.shipping, discount: 0, fee: body.shipping }
-    : shippingFor(settings, body.method, products, null);
+    : shippingFor(settings, body.method, itemInputs.map(input => ({ ...products.find(product => product.id === input.id)!, quantity: input.quantity })), null);
   const shipping = shippingQuote?.fee;
   if (shippingQuote === null || shipping === null || shipping === undefined) return Response.json({ error: "ไม่สามารถคำนวณค่าจัดส่งตามวิธีหน้าร้านได้ กรุณาตรวจสอบที่อยู่/หมุดหรือการตั้งค่าขนส่ง" }, { status: 400 });
   const deposit = body.depositMode === "identity" ? 0 : itemInputs.reduce((sum, item) => sum + (item.deposit || 0) * item.quantity, 0);

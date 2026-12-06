@@ -10,7 +10,7 @@ export const defaultShippingOptions: ShippingOption[] = [
 ];
 export const defaultFreeShipping: FreeShipping = { enabled: true, minItems: 2, discountAmount: 50 };
 type Settings = { shippingOptions: ShippingOption[]; freeShipping: FreeShipping };
-type Item = { shippingFee?: number | null };
+type Item = { shippingFee?: number | null; quantity?: number };
 export type ShippingQuote = { label: string; base: number | null; discount: number; fee: number | null };
 
 export const categoryShippingRuleFor = (settings: Settings & { categoryShippingRules?: CategoryShippingRule[] }, items: Array<Item & { category?: string }>) => {
@@ -20,6 +20,9 @@ export const categoryShippingRuleFor = (settings: Settings & { categoryShippingR
 
 export const enabledOptions = (settings: Settings) => settings.shippingOptions.filter(option => option.enabled);
 export const freeEligible = (settings: Settings, count: number) => settings.freeShipping.enabled && count >= settings.freeShipping.minItems;
+// A line can represent more than one physical rental piece. Shipping promotions
+// are based on pieces, not on the number of distinct lines in the order.
+export const itemCount = (items: Item[]) => items.reduce((sum, item) => sum + (item.quantity && item.quantity > 0 ? item.quantity : 1), 0);
 // Bulky items (The North Face 80) set the lowest parcel fee for the whole order.
 const itemMinimum = (items: Item[]) => Math.max(0, ...items.map(item => item.shippingFee ?? 0));
 // The free promotion applies only to parcel carriers marked as participating.
@@ -41,7 +44,7 @@ export function shippingFor(settings: Settings & { categoryShippingRules?: Categ
     return { label: option?.label || "แมสเซนเจอร์ (Grab / LINE MAN)", base: categoryRule.fee, discount: 0, fee: categoryRule.fee };
   }
   if (method === "pickup") return { label: "รับเองที่ร้าน", base: 0, discount: 0, fee: 0 };
-  const credit = freeEligible(settings, items.length) ? settings.freeShipping.discountAmount : 0;
+  const credit = freeEligible(settings, itemCount(items)) ? settings.freeShipping.discountAmount : 0;
   const option = enabledOptions(settings).find(item => item.id === method);
   if (!option) return null;
   const base = Math.max(option.fee, itemMinimum(items));

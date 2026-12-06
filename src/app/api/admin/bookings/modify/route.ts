@@ -11,6 +11,7 @@ import type { Product } from "@/lib/products";
 import { setUnitStatuses } from "@/lib/product-store";
 import type { Extension } from "@/lib/extension";
 import { messengerCharge } from "@/lib/delivery";
+import { shippingFor } from "@/lib/shipping";
 
 type InputItem = { id: number; variantId?: string; quantity: number; rental?: number; deposit?: number; note?: string };
 type BookingItem = { id: number; variantId?: string; color?: string; size?: string; name: string; sku: string; image: string; dailyRate: number | null; unitSku?: string; quantity?: number; stock?: number; depositPrice?: number; rentalPrice?: number | null };
@@ -19,7 +20,7 @@ const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
-  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; messengerFee?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown }; penalties?: { amount?: unknown; reason?: unknown }[] } | null;
+  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; shippingMode?: unknown; messengerFee?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown }; penalties?: { amount?: unknown; reason?: unknown }[] } | null;
   if (!body || typeof body.id !== "string" || !validDate(body.start) || !validDate(body.end) || (body.end as string) < (body.start as string) || !Array.isArray(body.items) || !body.items.length) return Response.json({ error: "กรุณาระบุวันและสินค้าให้ครบ" }, { status: 400 });
   const rawItems = body.items as Array<Record<string, unknown>>;
   const inputs = rawItems.map(item => ({ id: Number(item?.id), variantId: typeof item?.variantId === "string" ? item.variantId : undefined, quantity: Number(item?.quantity), rental: Number(item?.rental), deposit: Number(item?.deposit) || 0, note: typeof item?.note === "string" ? item.note : "" })).filter(item => Number.isSafeInteger(item.id) && item.id > 0 && Number.isSafeInteger(item.quantity) && item.quantity > 0 && item.quantity <= 50 && Number.isFinite(item.rental) && item.rental >= 0 && Number.isFinite(item.deposit) && item.deposit >= 0) as InputItem[];
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
   if (method === "messenger" && !Number.isFinite(enteredMessengerFee) && !Number.isFinite(booking.delivery?.fullFee)) return Response.json({ error: "กรุณาระบุค่าส่งแมสเซนเจอร์" }, { status: 400 });
   const plans = products.map(product => planFor(settings, start, end, method, returnMethod, product.gapDays ?? settings.schedule.gap[returnMethod]));
   const plan = plans.reduce((longest, current) => current.ready > longest.ready ? current : longest, plans[0]);
-  const items = inputs.map(input => { const product = products.find(item => item.id === input.id)!; const variant = product.variants?.find(item => item.id === input.variantId); const previous = booking.items.find(item => item.id === product.id && item.variantId === input.variantId); return { id: product.id, ...(variant ? { variantId: variant.id, color: variant.color, size: variant.size } : {}), name: product.thai || product.name, sku: product.sku || "", image: product.images?.[0] || product.image || "", dailyRate: product.dailyRate, ...(previous?.unitSku ? { unitSku: previous.unitSku } : {}), rentalPrice: input.rental ?? priceFor(effectivePricing(product, settings.rentalPricing, settings.extraDayRates), days), depositPrice: input.deposit ?? product.deposit ?? 0, quantity: input.quantity, note: input.note || "", stock: variant ? (product.units || []).filter(unit => unit.variantId === variant.id && unit.status !== "unavailable" && unit.status !== "retired").length : product.stock ?? 1 }; });
+  const items = inputs.map(input => { const product = products.find(item => item.id === input.id)!; const variant = product.variants?.find(item => item.id === input.variantId); const previous = booking.items.find(item => item.id === product.id && item.variantId === input.variantId); const images = variant?.images?.length ? variant.images : product.images; return { id: product.id, ...(variant ? { variantId: variant.id, color: variant.color, size: variant.size } : {}), name: product.thai || product.name, sku: product.sku || "", image: images?.[0] || product.image || "", dailyRate: product.dailyRate, ...(previous?.unitSku ? { unitSku: previous.unitSku } : {}), rentalPrice: input.rental ?? priceFor(effectivePricing(product, settings.rentalPricing, settings.extraDayRates), days), depositPrice: input.deposit ?? product.deposit ?? 0, quantity: input.quantity, note: input.note || "", stock: variant ? (product.units || []).filter(unit => unit.variantId === variant.id && unit.status !== "unavailable" && unit.status !== "retired").length : product.stock ?? 1 }; });
   const calculatedRental = items.reduce((sum, item) => sum + (item.rentalPrice || 0) * item.quantity, 0), calculatedDeposit = items.reduce((sum, item) => sum + (item.depositPrice || 0) * item.quantity, 0);
   const schedule = scheduleRecord(plan, returnMethod), now = new Date();
   // Keep the audit value human-readable. Storing item objects here makes a
@@ -83,9 +84,12 @@ export async function POST(request: Request) {
   const deposit = typeof body.deposit === "number" && Number.isFinite(body.deposit) && body.deposit >= 0 ? Math.round(body.deposit * 100) / 100 : calculatedDeposit;
   const fullMessengerFee = method === "messenger" ? (Number.isFinite(enteredMessengerFee) && enteredMessengerFee >= 0 ? enteredMessengerFee : booking.delivery?.fullFee) : undefined;
   const messengerDelivery = fullMessengerFee === undefined ? undefined : { ...messengerCharge(fullMessengerFee, items.reduce((sum, item) => sum + (item.quantity || 1), 0)), inBill: true };
+  const calculatedShipping = shippingFor(settings, method, inputs.map(input => ({ ...products.find(product => product.id === input.id)!, quantity: input.quantity })), null);
   const shipping = method === "messenger"
     ? messengerDelivery?.fee ?? 0
-    : typeof body.shipping === "number" && Number.isFinite(body.shipping) && body.shipping >= 0 ? Math.round(body.shipping * 100) / 100 : (booking.quote?.shipping ?? booking.deliveryFee ?? 0);
+    : body.shippingMode === "manual" && typeof body.shipping === "number" && Number.isFinite(body.shipping) && body.shipping >= 0
+      ? Math.round(body.shipping * 100) / 100
+      : calculatedShipping?.fee ?? (booking.quote?.shipping ?? booking.deliveryFee ?? 0);
   const details = { name: typeof body.name === "string" ? body.name.trim().slice(0, 120) : booking.name || "", phone: typeof body.phone === "string" ? body.phone.trim().slice(0, 40) : booking.phone || "", address: typeof body.address === "string" ? body.address.trim().slice(0, 500) : booking.address || "", pin: typeof body.pin === "string" ? body.pin.trim().slice(0, 500) : booking.pin || "", note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : booking.note || "", method };
   const shippingOption = settings.shippingOptions.find(option => option.id === method);
   const shippingRecord = method === "pickup"

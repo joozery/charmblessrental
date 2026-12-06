@@ -72,7 +72,7 @@ export default function NewBookingForm({ products, methods, shipping, verificati
   const messengerQuote = useMemo(() => messengerCharge(Number(form.messengerFee) || 0, itemCount), [form.messengerFee, itemCount]);
   const depositTotal = useMemo(() => items.reduce((sum, item) => sum + (Number(item.deposit) || 0) * item.quantity, 0), [items]);
   const canUseIdentity = identityAllowed(verification, rentalTotal, items.map(item => product(item.id)?.category || ""));
-  const selectedProducts = items.map(item => ({ shippingFee: product(item.id)?.shippingFee, category: product(item.id)?.category }));
+  const selectedProducts = items.map(item => ({ shippingFee: product(item.id)?.shippingFee, category: product(item.id)?.category, quantity: item.quantity }));
   const categoryRule = categoryShippingRuleFor({ shippingOptions: shipping.options, freeShipping: shipping.free, categoryShippingRules: shipping.categoryRules }, selectedProducts);
   const shippingQuote = form.method === "messenger"
     ? { label: messenger.label, base: messengerQuote.fullFee, discount: messengerQuote.discount, fee: messengerQuote.fee }
