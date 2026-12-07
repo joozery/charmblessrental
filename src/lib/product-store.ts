@@ -249,18 +249,51 @@ export async function updateProduct(id: number, fields: ProductFields, requested
     units = nextUnits;
     assertVariantInventory(variantUpdates, units);
   }
+  const unitSkuMap = new Map<string, string>();
+  if (requestedSku && requestedSku !== existing.sku) {
+    const targetSkus: string[] = [];
+    const counters = new Map<string, number>();
+    units = units.map(unit => {
+      const variant = unit.variantId && unit.variantId !== "legacy" ? (variantUpdates || existing.variants || []).find(item => item.id === unit.variantId) : null;
+      const unitCode = variant ? variantUnitCode(requestedSku, variant) : requestedSku;
+      const number = (counters.get(unitCode) || 0) + 1;
+      counters.set(unitCode, number);
+      const nextSku = pieceCode(unitCode, number);
+      if (unit.sku) unitSkuMap.set(unit.sku, nextSku);
+      if (unit.legacyId) unitSkuMap.set(unit.legacyId, nextSku);
+      targetSkus.push(nextSku);
+      return { ...unit, sku: nextSku };
+    });
+    const conflict = await products(db).findOne({ id: { $ne: id }, $or: [{ sku: { $in: targetSkus } }, { "units.sku": { $in: targetSkus } }] }, { projection: { _id: 1 } });
+    if (conflict) throw new Error("SKU_TAKEN");
+  }
   await products(db).updateOne({ id }, { $set: { ...fields, ...(requestedSku ? { sku: requestedSku } : {}), units, ...derived(units) } });
-  return existing;
+  return { before: existing, unitSkuMap };
 }
 
-export async function migrateProductSkuReferences(id: number, fromSku: string, toSku: string) {
+export async function migrateProductSkuReferences(id: number, fromSku: string, toSku: string, unitSkuMap = new Map<string, string>()) {
   if (!fromSku || fromSku === toSku) return { bookings: 0, rentalItems: 0 };
   const db = await database();
-  const [bookings, rentalItems] = await Promise.all([
-    db.collection("bookingRequests").updateMany({ "items.id": id }, { $set: { "items.$[item].sku": toSku } }, { arrayFilters: [{ "item.id": id }] }),
-    db.collection("rentalItems").updateMany({ productId: id }, { $set: { sku: toSku } }),
-  ]);
-  return { bookings: bookings.modifiedCount, rentalItems: rentalItems.modifiedCount };
+  const bookingCollection = db.collection<{ _id: string; items?: { id?: number; sku?: string; unitSku?: string }[]; returned?: { items?: { unitSku?: string }[] } }>("bookingRequests");
+  const bookings = await bookingCollection.find({ "items.id": id }, { projection: { _id: 1, items: 1 } }).toArray();
+  const bookingWrites = bookings.map(booking => ({
+    updateOne: {
+      filter: { _id: booking._id },
+      update: { $set: {
+        items: (booking.items || []).map(item => item.id === id ? { ...item, sku: toSku, ...(item.unitSku && unitSkuMap.has(item.unitSku) ? { unitSku: unitSkuMap.get(item.unitSku) } : {}) } : item),
+        ...(booking.returned?.items ? { "returned.items": booking.returned.items.map(item => item.unitSku && unitSkuMap.has(item.unitSku) ? { ...item, unitSku: unitSkuMap.get(item.unitSku) } : item) } : {}),
+      } },
+    },
+  }));
+  const bookingResult = bookingWrites.length ? await bookingCollection.bulkWrite(bookingWrites) : { modifiedCount: 0 };
+  const rentalCollection = db.collection<{ productId: number; sku?: string }>("rentalItems");
+  const rentalRows = await rentalCollection.find({ productId: id }, { projection: { _id: 1, sku: 1 } }).toArray();
+  const rentalWrites = rentalRows.flatMap(row => {
+    const nextSku = row.sku && unitSkuMap.get(row.sku) || (row.sku === fromSku ? toSku : undefined);
+    return nextSku && nextSku !== row.sku ? [{ updateOne: { filter: { _id: row._id }, update: { $set: { sku: nextSku } } } }] : [];
+  });
+  const rentalResult = rentalWrites.length ? await rentalCollection.bulkWrite(rentalWrites) : { modifiedCount: 0 };
+  return { bookings: bookingResult.modifiedCount, rentalItems: rentalResult.modifiedCount };
 }
 
 // Restocking: new pieces continue the product's numbering (A0002-09, A0002-10…).
@@ -269,7 +302,7 @@ export async function addUnits(id: number, count: number, cost: number | null, n
   const existing = await products(db).findOne({ id });
   if (!existing) throw new Error("PRODUCT_NOT_FOUND");
   const units = unitsOf(existing);
-  const code = existing.sku?.match(/^[A-Z]+\d+$/) ? existing.sku : await nextProductCode(db);
+  const code = existing.sku || await nextProductCode(db);
   const scoped = variantId ? units.filter(unit => unit.variantId === variantId) : units;
   const variant = variantId && variantId !== "legacy" ? existing.variants?.find(item => item.id === variantId) : null;
   const unitCode = variant ? variantUnitCode(code, variant) : code;

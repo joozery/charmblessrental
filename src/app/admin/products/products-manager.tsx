@@ -216,6 +216,14 @@ export default function AdminProducts({ initialProducts, initialCategories, init
     setBusy(true); setError("");
     try {
       const result = await post("/api/admin/products/units", { action: "update", productId: product.id, sku: unit.sku, cost: unit.cost, status: unit.status, note: unit.note });
+      const updated = result.products.find(item => item.id === product.id);
+      if (updated) setDraft(current => current?.id === product.id ? {
+        ...current,
+        variants: current.variants.map(variant => ({
+          ...variant,
+          count: unitsForVariant(updated, variant.id).filter(item => item.status !== "retired").length,
+        })),
+      } : current);
       setUnitEdits(current => { const next = { ...current }; delete next[unit.sku]; return next; });
       done(result, `บันทึกชิ้น ${unit.sku} แล้ว`);
     } catch (e) { setError(e instanceof Error ? e.message : "บันทึกชิ้นไม่สำเร็จ"); }
@@ -226,6 +234,14 @@ export default function AdminProducts({ initialProducts, initialCategories, init
     setBusy(true); setError("");
     try {
       const result = await post("/api/admin/products/units", { action: "delete", productId: product.id, sku: unit.sku, cost: unit.cost, note: unit.note });
+      const updated = result.products.find(item => item.id === product.id);
+      if (updated) setDraft(current => current?.id === product.id ? {
+        ...current,
+        variants: current.variants.map(variant => ({
+          ...variant,
+          count: unitsForVariant(updated, variant.id).filter(item => item.status !== "retired").length,
+        })),
+      } : current);
       setUnitEdits(current => { const next = { ...current }; delete next[unit.sku]; return next; });
       done(result, `ลบชิ้น ${unit.sku} แล้ว`);
     } catch (e) { setError(e instanceof Error ? e.message : "ลบชิ้นไม่สำเร็จ"); }

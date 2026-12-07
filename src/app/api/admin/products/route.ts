@@ -129,8 +129,9 @@ export async function POST(request: Request) {
     } else {
       const current = await db.collection<Product>("products").findOne({ id: body.id }, { projection: { _id: 0, sku: 1 } });
       const skuChanged = !!current && !!sku && sku !== current.sku;
-      const before = await updateProduct(body.id, fields, sku || undefined, validVariants ? variants : undefined);
-      const migrated = skuChanged ? await migrateProductSkuReferences(body.id, before.sku || "", sku) : { bookings: 0, rentalItems: 0 };
+      const updated = await updateProduct(body.id, fields, sku || undefined, validVariants ? variants : undefined);
+      const before = updated.before;
+      const migrated = skuChanged ? await migrateProductSkuReferences(body.id, before.sku || "", sku, updated.unitSkuMap) : { bookings: 0, rentalItems: 0 };
       const changes = diff({ ...before, sku: before.sku }, { ...fields, sku: sku || before.sku }, ["sku", "name", "category", "color", "size", "dailyRate", "customPricing", "deposit", "depositRequired", "shippingFee", "gapDays", "active", "description", "images"]);
       const auditChanges = migrated.bookings || migrated.rentalItems
         ? [...changes, { field: "skuReferences", before: { bookings: migrated.bookings, rentalItems: migrated.rentalItems }, after: { sku } }]

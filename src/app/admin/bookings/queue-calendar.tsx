@@ -22,6 +22,8 @@ export default function QueueCalendar({ productId, variantId, unitSku, label, hi
   }, [productId, variantId, unitSku, month, key]);
   const loaded = data?.key === key ? data : null;
   const cells = monthCells(month);
+  // Keep the calendar scoped even if older API data contains bookings without a physical-piece assignment.
+  const visibleBookings = loaded?.bookings.filter(booking => !unitSku || booking.unitSkus?.includes(unitSku)) || [];
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}><Dialog.Portal><Dialog.Overlay className="admin-dialog-overlay" /><Dialog.Content className="admin-dialog queue-dialog" aria-describedby={undefined}>
     <header className="queue-dialog-head"><div><span className="bookings-eyebrow">QUEUE</span><Dialog.Title>คิวของ {label}</Dialog.Title></div><Dialog.Close className="admin-dialog-close" aria-label="ปิดปฏิทินคิว"><Icon name="close" /></Dialog.Close></header>
     <div className="queue-dialog-nav"><button type="button" onClick={() => setMonth(shiftMonth(month, -1))} aria-label="เดือนก่อน"><Icon name="chevronLeft" /></button><strong>{monthLabel(month)}</strong><button type="button" onClick={() => setMonth(shiftMonth(month, 1))} aria-label="เดือนถัดไป"><Icon name="chevron" /></button></div>
@@ -32,7 +34,7 @@ export default function QueueCalendar({ productId, variantId, unitSku, label, hi
       {cells.map((day, index) => {
         if (!day) return <span key={`blank-${index}`} />;
         const info = loaded?.days.find(row => row.date === day), remaining = info?.remaining, clash = !!info?.over;
-        const entries = (loaded?.bookings || []).map(booking => ({ booking, role: queueRole(booking, day) })).filter((entry): entry is { booking: QueueBooking; role: QueueRole } => !!entry.role);
+        const entries = visibleBookings.map(booking => ({ booking, role: queueRole(booking, day) })).filter((entry): entry is { booking: QueueBooking; role: QueueRole } => !!entry.role);
         const previewing = !!preview && day >= preview.from && day < preview.to;
         return <div key={day} className={`queue-day${remaining === 0 ? " is-full" : ""}${clash ? " is-clash" : ""}${previewing ? " is-preview" : ""}`}>
           <span className="queue-day-head"><b>{Number(day.slice(8))}</b>{remaining !== undefined && <small>{clash ? "⚠️ คิวซ้อน" : remaining > 0 ? `ว่าง ${remaining}` : "เต็ม"}</small>}</span>

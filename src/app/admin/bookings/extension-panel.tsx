@@ -36,6 +36,13 @@ export default function ExtensionPanel({ row, permissions, onChange }: { row: Fu
   const end = lastUseDay(row), extensions = row.extensions || [], latest = activeExtensions(extensions).at(-1);
   const canStart = (row.status === "confirmed" || row.payment === "paid" || !!row.shipment) && !row.returned && !!row.schedule && !extensions.some(item => item.status === "unpaid");
   const items = row.items.filter((item, index) => row.items.findIndex(other => other.id === item.id && other.variantId === item.variantId && other.unitSku === item.unitSku) === index);
+  // A booking can have a suggested physical piece before it is written back to items.unitSku.
+  // Keep the queue action scoped to that exact piece; never fall back to the parent SKU.
+  const unitSkuFor = (item: FulfillmentRow["items"][number]) => item.unitSku || row.suggestedUnits?.[row.items.indexOf(item)];
+  const calendarFor = (item: FulfillmentRow["items"][number]) => {
+    const unitSku = unitSkuFor(item);
+    return { id: item.id, label: unitSku || item.sku || item.name, variantId: item.variantId, unitSku };
+  };
 
   async function run(task: () => Promise<void>) { setBusy(true); setError(""); setNotice(""); try { await task(); } catch (cause) { setError(cause instanceof Error ? cause.message : "ทำรายการไม่สำเร็จ"); } finally { setBusy(false); } }
   const previewFor = async (toEnd: string, returnMethod: ReturnMethod) => {
@@ -70,7 +77,7 @@ export default function ExtensionPanel({ row, permissions, onChange }: { row: Fu
 
   return <div id="extension" className="bookings-detail-section bookings-extension"><Icon name="calendar" /><div>
     <h3>คิวและการเช่าต่อ</h3>
-    <p className="bookings-queue-links">ดูคิว:{items.map(item => <button key={`${item.id}:${item.variantId || ""}:${item.unitSku || ""}`} type="button" onClick={() => setCalendar({ id: item.id, label: item.unitSku || item.sku || item.name, variantId: item.variantId, unitSku: item.unitSku })}><Icon name="calendar" />{item.unitSku || item.sku || item.name}</button>)}</p>
+    <p className="bookings-queue-links">ดูคิว:{items.map(item => { const target = calendarFor(item); return <button key={`${item.id}:${item.variantId || ""}:${target.unitSku || ""}`} type="button" title={target.unitSku ? undefined : "ยังไม่ได้ระบุชิ้นสินค้า จะแสดงคิวรวมของสินค้า"} onClick={() => setCalendar(target)}><Icon name="calendar" />{target.label}</button>; })}</p>
     {extensions.length > 0 && <ul className="bookings-extension-list">{extensions.map(item => <li key={item.id} className={`is-${item.status}`}>
       <span><strong>+{item.addedDays} วัน · ใช้งานถึง {day(item.toEnd)}</strong><small>{item.lateDays ? `ค่าปรับล่าช้า ${money(item.amount)} บาท (${item.lateDays} วัน × 100)` : `ค่าเช่าต่อ ${money(item.amount)} บาท`} · {item.createdByName}{item.paidOn ? ` · ชำระ ${day(item.paidOn)}` : item.dueAt ? " · ต้องชำระภายใน 1 ชั่วโมง" : ""}</small>{item.billToken && item.status === "unpaid" && <small><a href={`/bill/${item.billToken}`} target="_blank" rel="noopener noreferrer">เปิดบิลเพิ่มเติม</a></small>}{item.note && <small className="bookings-extension-note">หมายเหตุ: {item.note}</small>}{item.clashDates?.length ? <small className="bookings-clash-text">ขยายทับคิวคนอื่น {item.clashDates.map(day).join(", ")}</small> : null}</span>
       <b className={`bookings-extension-badge is-${item.status}`}>{extensionLabels[item.status]}</b>
@@ -95,7 +102,7 @@ export default function ExtensionPanel({ row, permissions, onChange }: { row: Fu
           : <p className="is-free"><Icon name="success" />คิวว่าง ขยายวันได้</p>}
       </div>}
       <label className="is-wide">หมายเหตุ{preview?.conflicts.length ? " (จำเป็นเมื่อคิวซ้อน)" : " (ไม่บังคับ)"}<input value={form.note} maxLength={500} onChange={event => setForm({ ...form, note: event.target.value })} placeholder="เช่น เครื่องบินดีเลย์ ลูกค้าคืนชุดวันที่ 23" /></label>
-      <div><button type="button" disabled={busy} onClick={() => { setForm(null); setPreview(null); }}>ยกเลิก</button>{items[0] && <button type="button" disabled={!preview} onClick={() => setCalendar({ id: items[0].id, label: items[0].unitSku || items[0].sku || items[0].name, variantId: items[0].variantId, unitSku: items[0].unitSku })}>ดูในปฏิทิน</button>}<button type="button" className="is-primary" disabled={busy || !preview || preview.toEnd !== form.toEnd || (preview.conflicts.length > 0 && (!form.allowClash || !form.note.trim())) || form.amount.trim() === ""} onClick={create}>{busy ? "กำลังตรวจ…" : "ยืนยันขยายวันและแจ้งลูกค้า"}</button></div>
+      <div><button type="button" disabled={busy} onClick={() => { setForm(null); setPreview(null); }}>ยกเลิก</button>{items[0] && (() => { const target = calendarFor(items[0]); return <button type="button" disabled={!preview} onClick={() => setCalendar(target)}>ดูในปฏิทิน</button>; })()}<button type="button" className="is-primary" disabled={busy || !preview || preview.toEnd !== form.toEnd || (preview.conflicts.length > 0 && (!form.allowClash || !form.note.trim())) || form.amount.trim() === ""} onClick={create}>{busy ? "กำลังตรวจ…" : "ยืนยันขยายวันและแจ้งลูกค้า"}</button></div>
     </div>}
     {error && <p className="admin-error" role="alert">{error}</p>}
     {notice && !error && <p className="admin-success" role="status"><Icon name="success" /> {notice}</p>}

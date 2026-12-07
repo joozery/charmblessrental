@@ -15,6 +15,7 @@ const shortDay = (value: string) => new Intl.DateTimeFormat("th-TH", { day: "num
 export default function AvailabilityManager({ products, initialProductId, initialMonth, today }: { products: Product[]; initialProductId?: number; initialMonth: string; today: string }) {
   const [productId, setProductId] = useState(initialProductId || products[0]?.id || 0);
   const [variantId, setVariantId] = useState("");
+  const [unitSku, setUnitSku] = useState("");
   const [search, setSearch] = useState("");
   const [month, setMonth] = useState(initialMonth);
   const [data, setData] = useState<MonthData | null>(null);
@@ -23,25 +24,28 @@ export default function AvailabilityManager({ products, initialProductId, initia
   const [mode, setMode] = useState<Mode>("closed");
   const [custom, setCustom] = useState("");
   const [saving, setSaving] = useState(false); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
-  const key = `${productId}:${variantId}:${month}:${version}`;
+  const current = products.find(product => product.id === productId);
+  const selectedUnitSku = current?.units.some(unit => unit.sku === unitSku && (!variantId || unit.variantId === variantId)) ? unitSku : "";
+  const key = `${productId}:${variantId}:${selectedUnitSku}:${month}:${version}`;
   useEffect(() => {
     if (!productId) return;
     const controller = new AbortController();
-    fetch(`/api/admin/availability?productId=${productId}&month=${month}${variantId ? `&variantId=${encodeURIComponent(variantId)}` : ""}`, { signal: controller.signal, cache: "no-store" })
+    fetch(`/api/admin/availability?productId=${productId}&month=${month}${variantId ? `&variantId=${encodeURIComponent(variantId)}` : ""}${selectedUnitSku ? `&unitSku=${encodeURIComponent(selectedUnitSku)}` : ""}`, { signal: controller.signal, cache: "no-store" })
       .then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || "โหลดคิวไม่สำเร็จ"); return result; })
       .then(result => setData({ key, stock: result.stock, bookings: result.bookings, overrides: Object.fromEntries(result.overrides.map((day: { date: string; capacity: number }) => [day.date, day.capacity])), left: Object.fromEntries(result.days.map((day: { date: string; remaining: number }) => [day.date, day.remaining])), over: Object.fromEntries(result.days.map((day: { date: string; over: number }) => [day.date, day.over])) }))
       .catch(cause => { if (cause.name !== "AbortError") setError(cause instanceof Error ? cause.message : "โหลดคิวไม่สำเร็จ"); });
     return () => controller.abort();
-  }, [productId, variantId, month, key]);
+  }, [productId, variantId, selectedUnitSku, month, key]);
   const loaded = data?.key === key ? data : null;
   const matches = search.trim() ? products.filter(product => `${product.sku || ""} ${product.name}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) : products;
-  const current = products.find(product => product.id === productId);
+  const visibleUnits = current?.units.filter(unit => !variantId || unit.variantId === variantId) || [];
   const variantForSku = (sku: string) => current?.units.find(unit => unit.sku === sku)?.variantId;
   const currentVariantLabel = (product: Product | undefined, id: string) => { const variant = product?.variants.find(item => item.id === id); return variant ? `${variant.color || "ไม่ระบุสี"} / ${variant.size || "ไม่ระบุไซซ์"}` : ""; };
   const reset = () => { setSelected([]); setError(""); setNotice(""); };
   const toggle = (day: string) => { setNotice(""); setSelected(list => list.includes(day) ? list.filter(item => item !== day) : [...list, day].sort()); };
 
   async function save() {
+    if (selectedUnitSku) { setError("การตั้งค่าปิดรับ/จำนวนใช้กับสินค้ารวม กรุณาเลือกทุกชิ้นก่อนบันทึก"); return; }
     const capacity = mode === "stock" ? null : mode === "closed" ? 0 : Number(custom);
     if (mode === "custom" && (!Number.isSafeInteger(capacity) || capacity! < 0)) { setError("กรุณากรอกจำนวนชิ้นเป็นตัวเลข 0 ขึ้นไป"); return; }
     setSaving(true); setError(""); setNotice("");
@@ -61,6 +65,7 @@ export default function AvailabilityManager({ products, initialProductId, initia
         {!!current?.variants.length && <label>สี / ไซซ์<select value={variantId} onChange={event => { reset(); setVariantId(event.target.value); }}><option value="">ทั้งหมด</option>{current.variants.map(variant => <option key={variant.id} value={variant.id}>{variant.color || "ไม่ระบุสี"} / {variant.size || "ไม่ระบุไซซ์"}</option>)}</select></label>}
         <div className="availability-month"><button type="button" onClick={() => { reset(); setMonth(shiftMonth(month, -1)); }} aria-label="เดือนก่อน"><Icon name="chevronLeft" /></button><strong>{monthLabel(month)}</strong><button type="button" onClick={() => { reset(); setMonth(shiftMonth(month, 1)); }} aria-label="เดือนถัดไป"><Icon name="chevron" /></button></div>
       </section>
+      {!!visibleUnits.length && <label className="availability-unit-filter">ดูทีละชิ้น<select value={selectedUnitSku} onChange={event => { reset(); setUnitSku(event.target.value); }}><option value="">ทุกชิ้น</option>{visibleUnits.map(unit => <option key={unit.sku} value={unit.sku}>{unit.sku}</option>)}</select></label>}
       {error && <p className="admin-error" role="alert">{error}</p>}
       {notice && <p className="admin-success" role="status"><Icon name="success" />{notice}</p>}
       <section className="availability-card">

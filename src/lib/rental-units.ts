@@ -48,3 +48,9 @@ export async function validUnitPicks(db: Db, booking: BookingLike, picks: unknow
     return !!unit && (!item.variantId || item.variantId === "legacy" ? !unit.variantId || unit.variantId === "legacy" : unit.variantId === item.variantId);
   }) ? picks as string[] : null;
 }
+
+// A manual assignment must not reserve a piece already promised to another open booking.
+export async function unitAssignmentConflicts(db: Db, booking: BookingLike, picks: string[]) {
+  const { busy } = await reservedUnits(db, booking);
+  return picks.filter(Boolean).filter(sku => busy.has(sku));
+}

@@ -10,7 +10,7 @@ import { deposits, recordBookingPayment, thaiDay, validDay, voidBookingPayment }
 import type { Permission } from "@/lib/permissions";
 import { setUnitStatuses } from "@/lib/product-store";
 import { type UnitStatus } from "@/lib/products";
-import { assignUnits, validUnitPicks } from "@/lib/rental-units";
+import { assignUnits, unitAssignmentConflicts, validUnitPicks } from "@/lib/rental-units";
 import { cleanCode, couponDiscountAmount, couponType, customerDiscount, discountCoupons, validCoupon } from "@/lib/discounts";
 import { claimBill } from "@/lib/bill-owner";
 import { requestOrigin } from "@/lib/request-origin";
@@ -34,12 +34,13 @@ const text = (value: unknown, max: number) => typeof value === "string" && value
 const validHttpUrl = (value: string) => { try { const url = new URL(value); return url.protocol === "http:" || url.protocol === "https:"; } catch { return false; } };
 const validReturnItems = (value: unknown) => Array.isArray(value) && value.every((item: unknown) => !!item && typeof item === "object" && typeof (item as { unitSku?: unknown }).unitSku === "string" && conditions.includes((item as { condition?: string }).condition || "") && text((item as { note?: unknown }).note, 500));
 const validReceive = (body: Record<string, unknown>) => body.itemConditions !== undefined ? validReturnItems(body.itemConditions) : conditions.includes(body.condition as string) && text(body.note, 500);
-const actions: Record<string, Permission> = { saveQuote: "pricing", billLink: "bookings", sendLine: "bookings", saveLineChatUrl: "bookings", setPayment: "payments", ship: "shipping", receiveReturn: "shipping", ackCondition: "shipping", setCondition: "shipping", delete: "bookings" };
+const actions: Record<string, Permission> = { saveQuote: "pricing", billLink: "bookings", sendLine: "bookings", saveLineChatUrl: "bookings", setPayment: "payments", assignUnits: "shipping", ship: "shipping", receiveReturn: "shipping", ackCondition: "shipping", setCondition: "shipping", delete: "bookings" };
 const quoteFields = ["rental", "deposit", "shipping", "bank", "accountName", "accountNumber", "qrImage", "returnAddress", "returnPhone", "returnMethod", "rentalBeforeDiscount", "discountAmount", "discountPercent", "discountLabel", "discountCode"];
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
   const body = await request.json().catch(() => null);
-  if (!body || typeof body.id !== "string" || body.id.length > 100 || (!statuses.includes(body.status) && !Object.hasOwn(actions, body.action)) || (body.action === "saveQuote" && !validQuote(body.quote)) || (body.action === "saveLineChatUrl" && (typeof body.lineChatUrl !== "string" || (body.lineChatUrl !== "" && (!validHttpUrl(body.lineChatUrl) || !body.lineChatUrl.startsWith("https://chat.line.biz/"))))) || (body.action === "setPayment" && (typeof body.paid !== "boolean" || (body.paidOn !== undefined && !validDay(body.paidOn)))) || (body.action === "ship" && (!text(body.carrier, 60) || !text(body.trackingNumber, 2000))) || (body.action === "receiveReturn" && !validReceive(body))) return Response.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
+  // @ts-expect-error Request JSON arrays are narrowed by the validation condition below.
+  if (!body || typeof body.id !== "string" || body.id.length > 100 || (!statuses.includes(body.status) && !Object.hasOwn(actions, body.action)) || (body.action === "saveQuote" && !validQuote(body.quote)) || (body.action === "saveLineChatUrl" && (typeof body.lineChatUrl !== "string" || (body.lineChatUrl !== "" && (!validHttpUrl(body.lineChatUrl) || !body.lineChatUrl.startsWith("https://chat.line.biz/"))))) || (body.action === "setPayment" && (typeof body.paid !== "boolean" || (body.paidOn !== undefined && !validDay(body.paidOn)))) || (body.action === "assignUnits" && (!Array.isArray(body.units) || body.units.some(unit => typeof unit !== "string" || unit.length > 100))) || (body.action === "ship" && (!text(body.carrier, 60) || !text(body.trackingNumber, 2000))) || (body.action === "receiveReturn" && !validReceive(body))) return Response.json({ error: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
   const auth = await requireAdmin(body.action ? actions[body.action] : "bookings");
   if (auth.error) return auth.error;
   const admin = auth.admin, by = admin.email || admin.username;
@@ -173,6 +174,17 @@ export async function POST(request: Request) {
     await bookings.updateOne({ _id: body.id }, { $set: { "receivedCondition.acknowledgedAt": new Date(), "receivedCondition.acknowledgedBy": by, updatedAt: new Date(), updatedBy: by } });
     await log("booking.condition_acknowledged", "แอดมินรับทราบการแจ้งชำรุด");
     return Response.json({ ok: true, acknowledgedAt: new Date().toISOString(), acknowledgedBy: by });
+  }
+  if (body.action === "assignUnits") {
+    if (booking.status === "cancelled" || booking.returned) return Response.json({ error: "ออเดอร์นี้ไม่สามารถระบุชิ้นสินค้าได้แล้ว" }, { status: 409 });
+    const picks = await validUnitPicks(db, booking, body.units);
+    if (!picks || picks.length !== booking.items.length || picks.some(sku => !sku)) return Response.json({ error: "กรุณาระบุชิ้นสินค้าให้ครบทุกรายการ" }, { status: 400 });
+    const conflicts = await unitAssignmentConflicts(db, booking, picks);
+    if (conflicts.length) return Response.json({ error: `ชิ้น ${[...new Set(conflicts)].join(", ")} มีออเดอร์อื่นใช้งานอยู่ในช่วงเดียวกัน` }, { status: 409 });
+    const items = booking.items.map((item, index) => withUnit(item, picks[index]));
+    await bookings.updateOne({ _id: body.id }, { $set: { items, updatedAt: new Date(), updatedBy: by } });
+    await log("booking.units_assigned", `ระบุชิ้นสินค้า ${picks.join(", ")}`, diff({ units: booking.items.map(item => item.unitSku || "") }, { units: picks }));
+    return Response.json({ ok: true, items });
   }
   if (body.action === "ship") {
     if (booking.status === "cancelled") return Response.json({ error: "คำขอนี้ถูกยกเลิกแล้ว" }, { status: 409 });
