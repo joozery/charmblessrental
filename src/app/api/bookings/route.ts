@@ -4,7 +4,7 @@ import { sameOrigin } from "@/lib/admin-auth";
 import { audit } from "@/lib/audit";
 import type { Product } from "@/lib/products";
 import { getStoreSettings } from "@/lib/store-settings";
-import { depositFor, effectivePricing, priceFor } from "@/lib/pricing";
+import { depositFor, effectiveVariantPricing, priceFor } from "@/lib/pricing";
 import { shippingFor } from "@/lib/shipping";
 import { identityAllowed, normalizePhone, type BookingVerification } from "@/lib/identity";
 import { addDays, blockRange, isReturnMethod, planFor, scheduleRecord, type ReturnMethod, type ScheduleRecord } from "@/lib/schedule";
@@ -40,10 +40,10 @@ export async function POST(request: Request) {
   const shipping = shippingFor(settings, body.method, products, null);
   if (!shipping) return Response.json({ error: "วิธีจัดส่งนี้ปิดให้บริการแล้ว กรุณาเลือกวิธีอื่น" }, { status: 400 });
   const deliveryFee = shipping.fee ?? 0;
-  const prices = new Map(products.map(product => [product.id, priceFor(effectivePricing(product, settings.rentalPricing, settings.extraDayRates), days)]));
+  const prices = new Map(requestedItems.map(item => { const product = products.find(row => row.id === item.id)!; const variant = product.variants?.find(row => row.id === item.variantId); return [`${item.id}:${item.variantId || "legacy"}`, priceFor(effectiveVariantPricing(product, variant, settings.rentalPricing, settings.extraDayRates), days)] as const; }));
   const requestedProducts = requestedItems.map(item => products.find(product => product.id === item.id)!);
   const deposits = body.depositMode === "identity" ? 0 : requestedProducts.reduce((sum, product) => sum + depositFor(product, settings.categoryDeposits), 0);
-  const rentalPrices = requestedProducts.map(product => prices.get(product.id) ?? null);
+  const rentalPrices = requestedItems.map(item => prices.get(`${item.id}:${item.variantId || "legacy"}`) ?? null);
   const estimatedTotal = rentalPrices.every(price => price !== null) ? rentalPrices.reduce<number>((sum, price) => sum + (price || 0), 0) + deposits + deliveryFee : null;
   // Renting without a deposit: the shop's rules decide, and the customer then sends ID documents from the bill link.
   if (body.depositMode === "identity" && !identityAllowed(settings.verification, estimatedTotal === null ? null : estimatedTotal - deliveryFee, products.map(product => product.category), products.some(product => product.depositRequired === true))) return Response.json({ error: "รายการนี้ต้องวางเงินมัดจำ กรุณาเลือกแบบวางเงินมัดจำ" }, { status: 400 });
@@ -70,7 +70,7 @@ export async function POST(request: Request) {
   await db.collection<BookingRecord>("bookingRequests").insertOne({
     _id: requestId, status: "new", name: body.name.trim(), phone: body.phone.trim(), address: body.method === "pickup" ? "" : body.address.trim(), pin: body.pin?.trim() || "", note: body.note?.trim() || "", ...(waitlisted ? { waitlist: { since: new Date() } } : {}), ...(discountCode ? { discountCode } : {}),
     method: body.method, start: body.start, end: body.end, days, schedule, depositMode: body.depositMode === "identity" ? "identity" : "deposit", ...(verification ? { verification } : {}), ...(refundAccount ? { refundAccount: { ...refundAccount, updatedAt: new Date() } } : {}), deliveryFee, estimatedTotal, shipping: { label: shipping.label, base: shipping.base, discount: shipping.discount },
-    items: requestedItems.map(requested => { const product = products.find(item => item.id === requested.id)!; const variant = product.variants?.find(item => item.id === requested.variantId), images = variant?.images?.length ? variant.images : product.images; return { id: product.id, ...(variant ? { variantId: variant.id, color: variant.color, size: variant.size } : {}), name: product.thai || product.name, sku: product.sku || "", image: images?.[0] || "", dailyRate: product.dailyRate, rentalPrice: prices.get(product.id) ?? null, depositPrice: body.depositMode === "identity" ? 0 : depositFor(product, settings.categoryDeposits), stock: variant ? (product.units || []).filter(unit => unit.variantId === variant.id && unit.status !== "unavailable" && unit.status !== "retired").length : product.stock ?? 1, schedule: scheduleRecord(planFor(settings, body.start, body.end, body.method, returnMethod, product.gapDays ?? settings.schedule.gap[returnMethod]), returnMethod) }; }),
+    items: requestedItems.map(requested => { const product = products.find(item => item.id === requested.id)!; const variant = product.variants?.find(item => item.id === requested.variantId), images = variant?.images?.length ? variant.images : product.images; return { id: product.id, ...(variant ? { variantId: variant.id, color: variant.color, size: variant.size } : {}), name: product.thai || product.name, sku: product.sku || "", image: images?.[0] || "", dailyRate: product.dailyRate, rentalPrice: prices.get(`${requested.id}:${requested.variantId || "legacy"}`) ?? null, depositPrice: body.depositMode === "identity" ? 0 : depositFor(product, settings.categoryDeposits), stock: variant ? (product.units || []).filter(unit => unit.variantId === variant.id && unit.status !== "unavailable" && unit.status !== "retired").length : product.stock ?? 1, schedule: scheduleRecord(planFor(settings, body.start, body.end, body.method, returnMethod, product.gapDays ?? settings.schedule.gap[returnMethod]), returnMethod) }; }),
     createdAt: new Date(), updatedAt: new Date(), billToken: randomBytes(18).toString("base64url"), payment: "unpaid",
   });
   // The first line of the request's history; later steps are logged by the admin, LINE and bill routes.

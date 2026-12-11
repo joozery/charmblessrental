@@ -1,7 +1,7 @@
 import { revalidateTag } from "next/cache";
 import { requireAdmin, sameOrigin } from "@/lib/admin-auth";
 import { audit, diff } from "@/lib/audit";
-import { messengerFee, parseLatLng, validLatLng, type MessengerSettings } from "@/lib/delivery";
+import { messengerFee, parseLatLng, validLatLng, type MessengerDiscountTier, type MessengerSettings } from "@/lib/delivery";
 import { mapsConfigured, quoteDelivery, resolvePin } from "@/lib/delivery-quote";
 import { database } from "@/lib/mongodb";
 import { getStoreSettings } from "@/lib/store-settings";
@@ -9,6 +9,7 @@ import { validCategoryShippingRules, validShipping, type CategoryShippingRule, t
 import { validSchedule, type ScheduleSettings } from "@/lib/schedule";
 
 const amount = (value: unknown, max: number) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max;
+const validDiscountTiers = (value: unknown): value is MessengerDiscountTier[] => Array.isArray(value) && value.length >= 1 && value.length <= 20 && value.every(tier => tier && typeof tier === "object" && Number.isSafeInteger((tier as MessengerDiscountTier).minItems) && (tier as MessengerDiscountTier).minItems >= 1 && (tier as MessengerDiscountTier).minItems <= 1000 && amount((tier as MessengerDiscountTier).discount, 100000)) && new Set(value.map(tier => (tier as MessengerDiscountTier).minItems)).size === value.length && (value as MessengerDiscountTier[]).some(tier => tier.minItems === 1);
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
   const auth = await requireAdmin("settings");
@@ -45,9 +46,9 @@ export async function POST(request: Request) {
     return Response.json({ ok: true, shippingOptions, freeShipping, categoryShippingRules });
   }
   const value = body?.settings as MessengerSettings | undefined;
-  if (!value || typeof value.enabled !== "boolean" || typeof value.inBill !== "boolean" || !(value.origin === null || validLatLng(value.origin)) || typeof value.originLabel !== "string" || value.originLabel.length > 300 || !amount(value.baseFee, 100000) || !amount(value.includedKm, 500) || !amount(value.perKm, 10000) || !(value.maxKm === null || (amount(value.maxKm, 1000) && value.maxKm > 0)) || typeof value.description !== "string" || value.description.length > 500) return Response.json({ error: "ตรวจสอบตัวเลขและข้อความอีกครั้ง" }, { status: 400 });
+  if (!value || typeof value.enabled !== "boolean" || typeof value.inBill !== "boolean" || typeof value.discountEnabled !== "boolean" || !validDiscountTiers(value.discountTiers) || !(value.origin === null || validLatLng(value.origin)) || typeof value.originLabel !== "string" || value.originLabel.length > 300 || !amount(value.baseFee, 100000) || !amount(value.includedKm, 500) || !amount(value.perKm, 10000) || !(value.maxKm === null || (amount(value.maxKm, 1000) && value.maxKm > 0)) || typeof value.description !== "string" || value.description.length > 500) return Response.json({ error: "ตรวจสอบตัวเลขและข้อความอีกครั้ง" }, { status: 400 });
   if (value.enabled && !value.origin) return Response.json({ error: "กรุณาระบุตำแหน่งร้านก่อนเปิดคำนวณค่าส่งอัตโนมัติ" }, { status: 400 });
-  const messenger: MessengerSettings = { enabled: value.enabled, inBill: value.inBill, origin: value.origin && { lat: Number(value.origin.lat.toFixed(6)), lng: Number(value.origin.lng.toFixed(6)) }, originLabel: value.originLabel.trim(), baseFee: Math.round(value.baseFee), includedKm: value.includedKm, perKm: Math.round(value.perKm), maxKm: value.maxKm, description: value.description.trim() };
+  const messenger: MessengerSettings = { enabled: value.enabled, inBill: value.inBill, discountEnabled: value.discountEnabled, discountTiers: [...value.discountTiers].sort((a, b) => a.minItems - b.minItems).map(tier => ({ minItems: tier.minItems, discount: Math.round(tier.discount * 100) / 100 })), origin: value.origin && { lat: Number(value.origin.lat.toFixed(6)), lng: Number(value.origin.lng.toFixed(6)) }, originLabel: value.originLabel.trim(), baseFee: Math.round(value.baseFee), includedKm: value.includedKm, perKm: Math.round(value.perKm), maxKm: value.maxKm, description: value.description.trim() };
   const before = (await getStoreSettings()).messenger;
   await db.collection<{ _id: string; messenger: MessengerSettings }>("storeSettings").updateOne({ _id: "main" }, { $set: { messenger } }, { upsert: true });
   revalidateTag("catalog", { expire: 0 });

@@ -2,13 +2,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { requireAdmin, sameOrigin } from "@/lib/admin-auth";
 import { audit, diff } from "@/lib/audit";
 import { grantCredit } from "@/lib/customer-credits";
-import { effectivePricing, priceFor } from "@/lib/pricing";
+import { effectiveVariantPricing, priceFor } from "@/lib/pricing";
 import { database } from "@/lib/mongodb";
 import { addDays, planFor, scheduleRecord, type ReturnMethod } from "@/lib/schedule";
 import { getStoreSettings } from "@/lib/store-settings";
 import { adminUseQueue } from "@/lib/admin-availability";
 import type { Product } from "@/lib/products";
 import { setUnitStatuses } from "@/lib/product-store";
+import { assignUnits } from "@/lib/rental-units";
 import type { Extension } from "@/lib/extension";
 import { messengerCharge } from "@/lib/delivery";
 import { shippingFor } from "@/lib/shipping";
@@ -20,7 +21,7 @@ const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
-  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; shippingMode?: unknown; messengerFee?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown }; penalties?: { amount?: unknown; reason?: unknown }[] } | null;
+  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown; phone?: unknown; address?: unknown; pin?: unknown; note?: unknown; method?: unknown; returnMethod?: unknown; rental?: unknown; deposit?: unknown; shipping?: unknown; shippingMode?: unknown; messengerFee?: unknown; messengerDiscountMode?: unknown; start?: unknown; end?: unknown; items?: unknown; penalty?: { amount?: unknown; reason?: unknown }; penalties?: { amount?: unknown; reason?: unknown }[] } | null;
   if (!body || typeof body.id !== "string" || !validDate(body.start) || !validDate(body.end) || (body.end as string) < (body.start as string) || !Array.isArray(body.items) || !body.items.length) return Response.json({ error: "กรุณาระบุวันและสินค้าให้ครบ" }, { status: 400 });
   const rawItems = body.items as Array<Record<string, unknown>>;
   const inputs = rawItems.map(item => ({ id: Number(item?.id), variantId: typeof item?.variantId === "string" ? item.variantId : undefined, quantity: Number(item?.quantity), rental: Number(item?.rental), deposit: Number(item?.deposit) || 0, note: typeof item?.note === "string" ? item.note : "" })).filter(item => Number.isSafeInteger(item.id) && item.id > 0 && Number.isSafeInteger(item.quantity) && item.quantity > 0 && item.quantity <= 50 && Number.isFinite(item.rental) && item.rental >= 0 && Number.isFinite(item.deposit) && item.deposit >= 0) as InputItem[];
@@ -28,11 +29,10 @@ export async function POST(request: Request) {
   const auth = await requireAdmin("bookings"); if (auth.error) return auth.error;
   const db = await database(), bookings = db.collection<Booking>("bookingRequests"), booking = await bookings.findOne({ _id: body.id });
   if (!booking) return Response.json({ error: "ไม่พบคำขอจองนี้" }, { status: 404 });
-  if (booking.shipment) return Response.json({ error: "จัดส่งสินค้าแล้ว แก้ไขสินค้าและวันเช่าไม่ได้ กรุณาใช้ปุ่มขยายวันเช่าแทน" }, { status: 409 });
   const pendingAdjustments = booking.extensions?.filter(item => item.status === "unpaid" && item.chargeType === "adjustment") || [];
   const pendingPenalties = booking.extensions?.filter(item => item.status === "unpaid" && item.chargeType === "penalty") || [];
   const blockingUnpaidExtension = booking.extensions?.some(item => item.status === "unpaid" && !(booking.payment === "paid" && (item.chargeType === "adjustment" || item.chargeType === "penalty")));
-  if (booking.status === "cancelled" || booking.returned || blockingUnpaidExtension) return Response.json({ error: "รายการนี้ยังแก้ไขไม่ได้ กรุณาจัดการบิลค้างหรือรับคืนสินค้าแล้ว" }, { status: 409 });
+  if (booking.status === "cancelled" || blockingUnpaidExtension) return Response.json({ error: "รายการนี้ยังแก้ไขไม่ได้ กรุณาจัดการบิลค้างก่อน" }, { status: 409 });
   const penaltyItems = (Array.isArray(body.penalties) ? body.penalties : body.penalty ? [body.penalty] : []).map(item => ({ amount: Number(item?.amount), reason: typeof item?.reason === "string" ? item.reason.trim().slice(0, 500) : "" })).filter(item => item.amount > 0 || item.reason);
   if (penaltyItems.some(item => !Number.isFinite(item.amount) || item.amount <= 0 || item.amount > 1000000 || !item.reason) || penaltyItems.length > 30) return Response.json({ error: "กรุณาระบุค่าปรับแต่ละรายการและเหตุผลให้ถูกต้อง" }, { status: 400 });
   const penaltyAmount = Math.round(penaltyItems.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
@@ -47,7 +47,7 @@ export async function POST(request: Request) {
     return { id, name: source?.name || source?.sku || `สินค้า ${id}`, thai: source?.name || source?.sku || `สินค้า ${id}`, category: "", color: "", dailyRate: source?.dailyRate ?? null, image: source?.image || "", images: source?.image ? [source.image] : [], tag: "", description: "", active: true, stock: 1, deposit: source?.depositPrice ?? 0, variants: variantId ? [{ id: variantId, color: source?.color || "", size: source?.size || "", images: source?.image ? [source.image] : [], stock: 1 }] : undefined } as Product;
   })];
   if (products.length !== requestedProductIds.size) return Response.json({ error: "มีสินค้าที่ไม่พร้อมให้เช่า" }, { status: 409 });
-  for (const product of products) { for (const input of inputs.filter(item => item.id === product.id)) { const variant = product.variants?.find(item => item.id === input.variantId); if (product.variants?.length && (!input.variantId || !variant)) return Response.json({ error: `${product.thai || product.name} กรุณาเลือกสีหรือไซซ์` }, { status: 400 }); const snapshotStock = booking.items.find(item => item.id === input.id && item.variantId === input.variantId)?.stock ?? 1; const full = (await adminUseQueue(db, product.id, body.start as string, addDays(body.end as string, 1), booking._id, input.variantId, snapshotStock)).find(item => item.remaining < input.quantity); if (full) return Response.json({ error: `${product.thai || product.name} มีสินค้าไม่พอในวันที่ ${full.date}` }, { status: 409 }); } }
+  for (const product of products) { for (const input of inputs.filter(item => item.id === product.id)) { const variant = product.variants?.find(item => item.id === input.variantId); if (product.variants?.length && (!input.variantId || !variant)) return Response.json({ error: `${product.thai || product.name} กรุณาเลือกสีหรือไซซ์` }, { status: 400 }); if (!booking.returned) { const snapshotStock = booking.items.find(item => item.id === input.id && item.variantId === input.variantId)?.stock ?? 1; const full = (await adminUseQueue(db, product.id, body.start as string, addDays(body.end as string, 1), booking._id, input.variantId, snapshotStock)).find(item => item.remaining < input.quantity); if (full) return Response.json({ error: `${product.thai || product.name} มีสินค้าไม่พอในวันที่ ${full.date}` }, { status: 409 }); } } }
   const returnMethod: ReturnMethod = body.returnMethod === "parcel" || body.returnMethod === "messenger" || body.returnMethod === "shop" ? body.returnMethod : booking.schedule?.returnMethod || "parcel";
   const start = body.start as string, end = body.end as string;
   const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1;
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
   if (method === "messenger" && !Number.isFinite(enteredMessengerFee) && !Number.isFinite(booking.delivery?.fullFee)) return Response.json({ error: "กรุณาระบุค่าส่งแมสเซนเจอร์" }, { status: 400 });
   const plans = products.map(product => planFor(settings, start, end, method, returnMethod, product.gapDays ?? settings.schedule.gap[returnMethod]));
   const plan = plans.reduce((longest, current) => current.ready > longest.ready ? current : longest, plans[0]);
-  const items = inputs.map(input => { const product = products.find(item => item.id === input.id)!; const variant = product.variants?.find(item => item.id === input.variantId); const previous = booking.items.find(item => item.id === product.id && item.variantId === input.variantId); const images = variant?.images?.length ? variant.images : product.images; return { id: product.id, ...(variant ? { variantId: variant.id, color: variant.color, size: variant.size } : {}), name: product.thai || product.name, sku: product.sku || "", image: images?.[0] || product.image || "", dailyRate: product.dailyRate, ...(previous?.unitSku ? { unitSku: previous.unitSku } : {}), rentalPrice: input.rental ?? priceFor(effectivePricing(product, settings.rentalPricing, settings.extraDayRates), days), depositPrice: input.deposit ?? product.deposit ?? 0, quantity: input.quantity, note: input.note || "", stock: variant ? (product.units || []).filter(unit => unit.variantId === variant.id && unit.status !== "unavailable" && unit.status !== "retired").length : product.stock ?? 1 }; });
+  const items = inputs.map(input => { const product = products.find(item => item.id === input.id)!; const variant = product.variants?.find(item => item.id === input.variantId); const previous = booking.items.find(item => item.id === product.id && item.variantId === input.variantId); const images = variant?.images?.length ? variant.images : product.images; return { id: product.id, ...(variant ? { variantId: variant.id, color: variant.color, size: variant.size } : {}), name: product.thai || product.name, sku: product.sku || "", image: images?.[0] || product.image || "", dailyRate: product.dailyRate, ...(previous?.unitSku ? { unitSku: previous.unitSku } : {}), rentalPrice: input.rental ?? priceFor(effectiveVariantPricing(product, variant, settings.rentalPricing, settings.extraDayRates), days), depositPrice: input.deposit ?? product.deposit ?? 0, quantity: input.quantity, note: input.note || "", stock: variant ? (product.units || []).filter(unit => unit.variantId === variant.id && unit.status !== "unavailable" && unit.status !== "retired").length : product.stock ?? 1 }; });
   const calculatedRental = items.reduce((sum, item) => sum + (item.rentalPrice || 0) * item.quantity, 0), calculatedDeposit = items.reduce((sum, item) => sum + (item.depositPrice || 0) * item.quantity, 0);
   const schedule = scheduleRecord(plan, returnMethod), now = new Date();
   // Keep the audit value human-readable. Storing item objects here makes a
@@ -76,14 +76,32 @@ export async function POST(request: Request) {
   const itemChanged = JSON.stringify(beforeItems) !== JSON.stringify(afterItems), dateChanged = booking.start !== start || booking.end !== end || booking.days !== days;
   const changeSummary = [itemChanged ? "เปลี่ยนรหัสชุด" : "", dateChanged ? "เปลี่ยนวันเช่า" : ""].filter(Boolean).join(" และ ") || "แก้ไขรายละเอียดคำขอ";
   const standalonePenalty: Extension | undefined = penaltyAmount > 0 ? { id: randomUUID(), fromEnd: booking.end, toEnd: booking.end, addedDays: 0, amount: penaltyAmount, penaltyAmount, penaltyReason, penaltyItems, status: "unpaid", createdAt: now, createdByName: auth.admin.name, billToken: randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "penalty", note: penaltyReason } : undefined;
-  const nextSkus = new Set(items.map(item => item.unitSku).filter((sku): sku is string => !!sku));
-  const releasedSkus = booking.items.map(item => item.unitSku).filter((sku): sku is string => !!sku && !nextSkus.has(sku));
-  if (releasedSkus.length) await setUnitStatuses(db, releasedSkus.map(sku => ({ sku, status: "available" as const })));
+  // A shipped booking can be swapped by an admin. The old physical piece is
+  // released immediately in the catalog; the shop handles its return outside
+  // this flow. If the booking is still open, reserve a replacement piece and
+  // mark it rented. A completed booking remains historical, so its replacement
+  // is not marked as currently rented.
+  const originalSkus = new Set(booking.items.map(item => item.unitSku).filter((sku): sku is string => !!sku));
+  const assignedItems: BookingItem[] = booking.shipment && !booking.returned && booking.status === "confirmed"
+    ? await assignUnits(db, { _id: booking._id, start, end, items, schedule }) as BookingItem[]
+    : items;
+  const nextSkus = new Set(assignedItems.map(item => item.unitSku).filter((sku): sku is string => !!sku));
+  // Once a booking is already returned, receiveReturn has already decided
+  // whether the physical piece is available, damaged, or missing. Do not
+  // overwrite that real condition just because the historical bill changes.
+  const releasedSkus = booking.returned ? [] : [...originalSkus].filter(sku => !nextSkus.has(sku));
+  const replacementSkus = booking.shipment && !booking.returned ? [...nextSkus].filter(sku => !originalSkus.has(sku)) : [];
+  if (releasedSkus.length || replacementSkus.length) await setUnitStatuses(db, [
+    ...releasedSkus.map(sku => ({ sku, status: "available" as const })),
+    ...replacementSkus.map(sku => ({ sku, status: "rented" as const })),
+  ]);
   const discountPercent = booking.quote?.discountPercent || 0, discountAmount = Math.round(calculatedRental * discountPercent / 100 * 100) / 100, discountedRental = Math.max(0, Math.round((calculatedRental - discountAmount) * 100) / 100);
   const rental = typeof body.rental === "number" && Number.isFinite(body.rental) && body.rental >= 0 ? Math.round(body.rental * 100) / 100 : discountedRental;
   const deposit = typeof body.deposit === "number" && Number.isFinite(body.deposit) && body.deposit >= 0 ? Math.round(body.deposit * 100) / 100 : calculatedDeposit;
   const fullMessengerFee = method === "messenger" ? (Number.isFinite(enteredMessengerFee) && enteredMessengerFee >= 0 ? enteredMessengerFee : booking.delivery?.fullFee) : undefined;
-  const messengerDelivery = fullMessengerFee === undefined ? undefined : { ...messengerCharge(fullMessengerFee, items.reduce((sum, item) => sum + (item.quantity || 1), 0)), inBill: true };
+  const messengerItemCount = items.reduce((sum, item) => sum + (item.quantity || 1), 0);
+  const preserveMessengerDiscount = method === "messenger" && body.messengerDiscountMode !== "current" && Number.isFinite(booking.delivery?.discount);
+  const messengerDelivery = fullMessengerFee === undefined ? undefined : { ...messengerCharge(fullMessengerFee, messengerItemCount, settings.messenger.discountTiers, settings.messenger.discountEnabled, preserveMessengerDiscount ? booking.delivery?.discount : undefined), inBill: booking.delivery?.inBill ?? true };
   const calculatedShipping = shippingFor(settings, method, inputs.map(input => ({ ...products.find(product => product.id === input.id)!, quantity: input.quantity })), null);
   const shipping = method === "messenger"
     ? messengerDelivery?.fee ?? 0
@@ -132,8 +150,8 @@ export async function POST(request: Request) {
     ? [...(booking.extensions || []).filter(item => !pendingAdditional.some(pending => pending.id === item.id)), ...extensions]
     : [...(booking.extensions || []), ...extensions];
   if (difference < 0 && booking.lineUserId) await grantCredit(db, { customerId: booking.lineUserId, amount: Math.abs(difference), reason: "ส่วนต่างจากการแก้ไขสินค้า/วันเช่า", bookingId: booking._id, billToken: booking.billToken, createdBy: auth.admin.email || auth.admin.username, createdByName: auth.admin.name });
-  await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, ...(pendingAdjustments.length || extensions.length ? { extensions: nextExtensions } : {}), updatedAt: now, updatedBy: auth.admin.email || auth.admin.username } });
+  await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items: assignedItems, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, ...(pendingAdjustments.length || extensions.length ? { extensions: nextExtensions } : {}), updatedAt: now, updatedBy: auth.admin.email || auth.admin.username } });
     await saveMessengerDelivery();
   await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} หลังชำระเงิน · ส่วนต่าง ${difference} บาท`, changes });
-  return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, difference, credit: difference < 0 ? Math.abs(difference) : 0, extension, penalty: extension?.penaltyAmount ? extension : undefined, lineNotified: false });
+  return Response.json({ ok: true, ...details, items: assignedItems, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, difference, credit: difference < 0 ? Math.abs(difference) : 0, extension, penalty: extension?.penaltyAmount ? extension : undefined, lineNotified: false });
 }

@@ -1,18 +1,24 @@
 // Client-safe: messenger (Grab / LINE MAN) fee by road distance from the shop.
 export type LatLng = { lat: number; lng: number };
+export type MessengerDiscountTier = { minItems: number; discount: number };
 export type MessengerSettings = {
   enabled: boolean; origin: LatLng | null; originLabel: string;
   baseFee: number; includedKm: number; perKm: number; maxKm: number | null;
-  inBill: boolean; description: string;
+  inBill: boolean; description: string; discountEnabled: boolean; discountTiers: MessengerDiscountTier[];
 };
-export const messengerDiscount = (itemCount: number) => itemCount >= 4 ? 80 : itemCount === 3 ? 50 : itemCount === 2 ? 30 : 0;
-export const messengerCharge = (fullFee: number, itemCount: number) => {
+export const defaultMessengerDiscountTiers: MessengerDiscountTier[] = [{ minItems: 1, discount: 0 }, { minItems: 2, discount: 30 }, { minItems: 3, discount: 50 }, { minItems: 4, discount: 80 }];
+export const messengerDiscount = (itemCount: number, tiers = defaultMessengerDiscountTiers, enabled = true) => {
+  if (!enabled) return 0;
+  return [...tiers].sort((a, b) => a.minItems - b.minItems).filter(tier => tier.minItems <= itemCount).at(-1)?.discount || 0;
+};
+export const messengerCharge = (fullFee: number, itemCount: number, tiers = defaultMessengerDiscountTiers, enabled = true, discountOverride?: number) => {
   const full = Math.max(0, Math.round(fullFee * 100) / 100);
-  const discount = Math.min(full, messengerDiscount(itemCount));
+  const discount = Math.min(full, Math.max(0, Math.round((discountOverride ?? messengerDiscount(itemCount, tiers, enabled)) * 100) / 100));
   return { fullFee: full, discount, fee: Math.max(0, Math.round((full - discount) * 100) / 100), itemCount };
 };
 export const defaultMessenger: MessengerSettings = {
   enabled: false, origin: null, originLabel: "", baseFee: 40, includedKm: 3, perKm: 10, maxKm: 50, inBill: true,
+  discountEnabled: true, discountTiers: defaultMessengerDiscountTiers,
   description: "ร้านเรียกแมสเซนเจอร์ (Grab / LINE MAN) ส่งถึงที่อยู่ของคุณ ค่าส่งคิดตามระยะทางจริงจากร้าน",
 };
 // e.g. base 40 covers the first 3 km, then 10 per started km: 7.2 km → 40 + 5 × 10 = 90.

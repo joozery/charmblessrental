@@ -37,7 +37,7 @@ export async function POST(request: Request) {
   if (rental === null) return Response.json({ error: "สินค้านี้ไม่มีราคาตามจำนวนวันที่เลือก กรุณาระบุค่าเช่าเอง" }, { status: 400 });
   const itemCount = itemInputs.reduce((sum, item) => sum + item.quantity, 0);
   const enteredMessengerFee = body.method === "messenger" && body.messengerFee !== undefined && body.messengerFee !== "" ? Number(body.messengerFee) : NaN;
-  const messengerDelivery = Number.isFinite(enteredMessengerFee) && enteredMessengerFee >= 0 ? { ...messengerCharge(enteredMessengerFee, itemCount), inBill: true } : undefined;
+  const messengerDelivery = Number.isFinite(enteredMessengerFee) && enteredMessengerFee >= 0 ? { ...messengerCharge(enteredMessengerFee, itemCount, settings.messenger.discountTiers, settings.messenger.discountEnabled), inBill: true } : undefined;
   const shippingQuote = body.method === "messenger"
     ? { label: "แมสเซนเจอร์ (Grab / LINE MAN)", base: messengerDelivery?.fullFee ?? 0, discount: messengerDelivery?.discount ?? 0, fee: messengerDelivery?.fee ?? 0 }
     : body.shippingMode === "manual" && typeof body.shipping === "number"

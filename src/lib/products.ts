@@ -1,4 +1,4 @@
-import { effectivePricing, type ExtraDayRates, type RentalPricing } from "./pricing";
+import { effectivePricing, effectiveVariantPricing, type ExtraDayRates, type RentalPricing } from "./pricing";
 export type Product = {
   id: number; name: string; thai: string; category: string; color: string;
   dailyRate: number | null; image: string; images: string[]; tag: string; description: string;
@@ -16,7 +16,7 @@ export type Product = {
   // Colour/size options of one product; each piece (unit) belongs to one of them through `variantId`.
   variants?: ProductVariant[];
 };
-export type ProductVariant = { id: string; color: string; colorCode?: string; size: string; images: string[]; stock?: number; cost?: number | null };
+export type ProductVariant = { id: string; color: string; colorCode?: string; size: string; images: string[]; stock?: number; cost?: number | null; customPricing?: RentalPricing | null; pricing?: RentalPricing | null };
 // One physical piece of a product. `sku` is the piece code (A0002-03); the product's `sku` is the code shared by its pieces (A0002).
 // After a rental a piece goes inspection → washing (or repair) → available; only "available" may be sent to the next customer.
 export type UnitStatus = "available" | "rented" | "inspection" | "washing" | "repair" | "unavailable" | "retired";
@@ -56,7 +56,7 @@ export const categoryLabels: Record<string, string> = {
   ...Object.fromEntries(["ชุดเซ็ต", "ขนเฟอร์", "เสื้อ", "หนัง", "ชุดเดรส", "สเวตเตอร์", "กางเกง", "JACKET", "ผ้าพันคอ", "กระเป๋า", "กล้อง", "รองเท้า", "หมวก", "กระโปรง", "โปรโมชั่น", "ฝากร้าน", "ค่าปรับ", "เครดิต", "การจ่ายเงิน"].map(c => [c,c])),
 };
 export function publicProduct(p: Product, shopPricing?: RentalPricing | null, extras?: ExtraDayRates): Product {
-  const variants = variantsOf(p).map(variant => { const publicVariant = { ...variant }; delete publicVariant.cost; return { ...publicVariant, images: variant.images.length ? variant.images : p.images, stock: stockForVariant(p, variant.id) }; });
+  const variants = variantsOf(p).map(variant => { const publicVariant = { ...variant, pricing: effectiveVariantPricing(p, variant, shopPricing, extras) }; delete publicVariant.cost; delete publicVariant.customPricing; return { ...publicVariant, images: variant.images.length ? variant.images : p.images, stock: stockForVariant(p, variant.id) }; });
   const colors = [...new Set(variants.map(variant => variant.color).filter(Boolean))], sizes = [...new Set(variants.map(variant => variant.size).filter(Boolean))];
   return { id: p.id, name: p.name, thai: p.thai, category: p.category, color: colors.join(" / ") || p.color, dailyRate: p.dailyRate,
     image: p.image, images: p.images, tag: p.tag, description: p.description, active: p.active, stock: p.stock,

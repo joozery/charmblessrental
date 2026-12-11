@@ -3,12 +3,12 @@
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { mapsLink, messengerFee, type MessengerSettings } from "@/lib/delivery";
+import { mapsLink, messengerFee, type MessengerDiscountTier, type MessengerSettings } from "@/lib/delivery";
 import type { CategoryShippingRule, FreeShipping, ShippingOption } from "@/lib/shipping";
 import { planRental, returnMethods, type ReturnMethod, type ScheduleSettings } from "@/lib/schedule";
 
-type Form = { enabled: boolean; inBill: boolean; originLink: string; originLabel: string; baseFee: string; includedKm: string; perKm: string; maxKm: string; description: string };
-const toForm = (value: MessengerSettings): Form => ({ enabled: value.enabled, inBill: value.inBill, originLink: value.origin ? `${value.origin.lat}, ${value.origin.lng}` : "", originLabel: value.originLabel, baseFee: String(value.baseFee), includedKm: String(value.includedKm), perKm: String(value.perKm), maxKm: value.maxKm == null ? "" : String(value.maxKm), description: value.description });
+type Form = { enabled: boolean; inBill: boolean; discountEnabled: boolean; discountTiers: MessengerDiscountTier[]; originLink: string; originLabel: string; baseFee: string; includedKm: string; perKm: string; maxKm: string; description: string };
+const toForm = (value: MessengerSettings): Form => ({ enabled: value.enabled, inBill: value.inBill, discountEnabled: value.discountEnabled, discountTiers: value.discountTiers.map(tier => ({ ...tier })), originLink: value.origin ? `${value.origin.lat}, ${value.origin.lng}` : "", originLabel: value.originLabel, baseFee: String(value.baseFee), includedKm: String(value.includedKm), perKm: String(value.perKm), maxKm: value.maxKm == null ? "" : String(value.maxKm), description: value.description });
 async function post(body: Record<string, unknown>) {
   const response = await fetch("/api/admin/delivery-settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await response.json();
@@ -88,6 +88,8 @@ export default function DeliverySettings({ initial, shipping, categories, mapsRe
   const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const [test, setTest] = useState(""); const [testResult, setTestResult] = useState("");
   const set = (patch: Partial<Form>) => setForm(current => ({ ...current, ...patch }));
+  const setTier = (index: number, patch: Partial<MessengerDiscountTier>) => setForm(current => ({ ...current, discountTiers: current.discountTiers.map((tier, at) => at === index ? { ...tier, ...patch } : tier) }));
+  const addTier = () => setForm(current => ({ ...current, discountTiers: [...current.discountTiers, { minItems: Math.max(1, (current.discountTiers.at(-1)?.minItems || 0) + 1), discount: 0 }] }));
   const numbers = { baseFee: Number(form.baseFee), includedKm: Number(form.includedKm), perKm: Number(form.perKm), maxKm: form.maxKm.trim() ? Number(form.maxKm) : null };
   const preview = { ...initial, ...numbers, maxKm: numbers.maxKm };
   const valid = [numbers.baseFee, numbers.includedKm, numbers.perKm].every(value => Number.isFinite(value) && value >= 0) && (numbers.maxKm === null || numbers.maxKm > 0);
@@ -102,7 +104,7 @@ export default function DeliverySettings({ initial, shipping, categories, mapsRe
     if (!valid) { setError("ตรวจสอบตัวเลขอีกครั้ง"); return; }
     setBusy(true);
     try {
-      await post({ settings: { enabled: form.enabled, inBill: form.inBill, origin, originLabel: form.originLabel, ...numbers, description: form.description } });
+      await post({ settings: { enabled: form.enabled, inBill: form.inBill, discountEnabled: form.discountEnabled, discountTiers: form.discountTiers, origin, originLabel: form.originLabel, ...numbers, description: form.description } });
       setNotice(form.enabled ? "บันทึกแล้ว ฟอร์มจองจะคำนวณค่าส่งแมสให้ลูกค้าอัตโนมัติ" : "บันทึกแล้ว (ยังปิดคำนวณอัตโนมัติ ลูกค้าจะเห็น “ตามระยะทาง”)");
     } catch (cause) { setError(cause instanceof Error ? cause.message : "บันทึกไม่สำเร็จ"); } finally { setBusy(false); }
   }
@@ -130,6 +132,10 @@ export default function DeliverySettings({ initial, shipping, categories, mapsRe
           <label>ส่งไกลสุด (กม.)<input type="number" min="1" step="1" value={form.maxKm} placeholder="ไม่จำกัด" onChange={event => set({ maxKm: event.target.value })} /></label>
         </div>
         <label className="delivery-check"><input type="checkbox" checked={form.inBill} onChange={event => set({ inBill: event.target.checked })} />รวมค่าส่งไว้ในบิล (ไม่ติ๊ก = ลูกค้าจ่ายแมสปลายทาง แสดงเป็นค่าประมาณ)</label>
+        <h3>ส่วนลดค่าส่งตามจำนวนชุด</h3>
+        <label className="delivery-check"><input type="checkbox" checked={form.discountEnabled} onChange={event => set({ discountEnabled: event.target.checked })} />เปิดใช้ส่วนลดค่าส่งแมส</label>
+        <div className="shipping-rows">{form.discountTiers.map((tier, index) => <div className="shipping-row" key={`${tier.minItems}-${index}`}><label>ตั้งแต่จำนวน (ชุด)<input type="number" min="1" step="1" value={tier.minItems} onChange={event => setTier(index, { minItems: Math.max(1, Math.round(Number(event.target.value) || 1)) })} /></label><label>ลดค่าส่ง (บาท)<input type="number" min="0" step="1" value={tier.discount} onChange={event => setTier(index, { discount: Math.max(0, Number(event.target.value) || 0) })} /></label>{form.discountTiers.length > 1 && <button type="button" className="shipping-remove" onClick={() => setForm(current => ({ ...current, discountTiers: current.discountTiers.filter((_, at) => at !== index) }))}>ลบ</button>}</div>)}</div>
+        <Button type="button" variant="outline" onClick={addTier}>+ เพิ่มขั้นส่วนลด</Button>
         <label>รายละเอียดที่แสดงในฟอร์มจอง<textarea rows={3} maxLength={500} value={form.description} onChange={event => set({ description: event.target.value })} /></label>
         {error && <p className="admin-error" role="alert">{error}</p>}
         {notice && <p className="admin-success" role="status"><Icon name="success" /> {notice}</p>}

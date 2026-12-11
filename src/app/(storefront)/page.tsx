@@ -47,7 +47,7 @@ export default function Home() {
   const { cart, setCart } = useCart();
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
-  const cartItems = cart.filter(item => products.some(product => product.id === item.id)).map(item => { const product = products.find(row => row.id === item.id)!; const variant = product.variants?.find(option => option.id === item.variantId); const images = variant?.images?.length ? variant.images : product.images; return { id: item.id, variantId: item.variantId, color: variant?.color, size: variant?.size, name: product.thai, pricing: product.pricing, shippingFee: product.shippingFee, category: product.category, image: images[0] }; });
+  const cartItems = cart.filter(item => products.some(product => product.id === item.id)).map(item => { const product = products.find(row => row.id === item.id)!; const variant = product.variants?.find(option => option.id === item.variantId); const images = variant?.images?.length ? variant.images : product.images; return { id: item.id, variantId: item.variantId, color: variant?.color, size: variant?.size, name: product.thai, pricing: variant?.pricing ?? product.pricing, shippingFee: product.shippingFee, category: product.category, image: images[0] }; });
   useEffect(() => {
     if (!startDate || !endDate || endDate < startDate) return;
     const controller = new AbortController();

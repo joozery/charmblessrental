@@ -29,6 +29,15 @@ export function effectivePricing(product: Priced, shop: RentalPricing | null | u
   if (typeof product.dailyRate === "number") return { tiers: [{ days: 1, price: product.dailyRate }], extraPerDay: product.dailyRate };
   return shop?.tiers.length ? { ...shop, extraPerDay: extraFor(product, shop, extras) } : null;
 }
+// A colour/size can override the product table without changing the product
+// table used by its other variants. Empty overrides deliberately fall back to
+// the product price.
+export function effectiveVariantPricing(product: Priced, variant: { customPricing?: RentalPricing | null } | null | undefined, shop: RentalPricing | null | undefined, extras?: ExtraDayRates): RentalPricing | null {
+  if (variant?.customPricing?.tiers.length) {
+    return variant.customPricing.extraPerDay == null ? { ...variant.customPricing, extraPerDay: extraFor(product, shop, extras) } : variant.customPricing;
+  }
+  return effectivePricing(product, shop, extras);
+}
 export function validExtraRates(value: unknown): value is ExtraDayRates {
   if (!value || typeof value !== "object") return false;
   const { perDay, byCategory } = value as Record<string, unknown>;
