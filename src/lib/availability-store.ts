@@ -26,7 +26,7 @@ export const blockingFilter = (from: string, to: string, firmOnly = false) => ({
 ] });
 
 // With `variant`, only lines booked for that colour/size and old-sheet holds on its pieces count.
-type VariantScope = { id: string; unitSkus: Set<string>; includeUnassigned?: boolean };
+type VariantScope = { id: string; unitSkus: Set<string>; unitSku?: string; includeUnassigned?: boolean };
 export async function getReservationCounts(db: Db, productId: number, from: string, to: string, exceptId?: string, firmOnly = false, variant?: VariantScope) {
   const [bookings, imported] = await Promise.all([
     db.collection<BlockingBooking>("bookingRequests").find({ ...blockingFilter(from, to, firmOnly), "items.id": productId, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }, { projection: { _id: 1, start: 1, end: 1, items: 1, schedule: 1 } }).toArray(),
@@ -42,7 +42,7 @@ const reservationFields = { _id: 1, start: 1, end: 1, schedule: 1, "items.id": 1
 function tallyReservations(bookings: BlockingBooking[], imported: LegacyHold[], productId: number, from: string, to: string, firmOnly: boolean, variant?: VariantScope) {
   const result = new Map<string, number>();
   for (const booking of bookings) {
-    const matching = booking.items.filter(item => item.id === productId && (!variant || item.variantId === variant.id || (!item.variantId && (!!item.unitSku && variant.unitSkus.has(item.unitSku) || !item.unitSku && variant.includeUnassigned))));
+    const matching = booking.items.filter(item => item.id === productId && (!variant || (variant.unitSku ? item.unitSku === variant.unitSku : item.variantId === variant.id || (!item.variantId && (!!item.unitSku && variant.unitSkus.has(item.unitSku) || !item.unitSku && variant.includeUnassigned)))));
     // An assigned unit is still reserved for this booking even while its
     // inventory status remains `available` before the shipment date. Count
     // every matching line instead of treating that unit as free.
@@ -72,7 +72,7 @@ async function getQueueUncached(db: Db, productId: number, from: string, to: str
     const product = await db.collection<Product>("products").findOne({ id: productId }, { projection: { _id: 0, id: 1, sku: 1, cost: 1, active: 1, units: 1, variants: 1 } });
     if (product) {
       const units = (unitSku ? unitsOf(product).filter(unit => unit.sku === unitSku) : unitsForVariant(product, variantId)).filter(unit => inService(unit.status));
-      const stock = unitSku ? (units.length ? 1 : 0) : stockForVariant(product, variantId), scope = { id: variantId || unitSku!, unitSkus: new Set(units.map(unit => unit.sku)), includeUnassigned: !unitSku && product.variants?.length === 1 };
+      const stock = unitSku ? (units.length ? 1 : 0) : stockForVariant(product, variantId), scope = { id: unitSku || variantId!, unitSkus: new Set(units.map(unit => unit.sku)), ...(unitSku ? { unitSku } : {}), includeUnassigned: !unitSku && product.variants?.length === 1 };
       const [capacities, reservations, firm] = await Promise.all([
         db.collection<Capacity>("productAvailability").find({ productId, date: { $gte: from, $lt: to } }, { projection: { _id: 0, date: 1, capacity: 1 } }).toArray(),
         getReservationCounts(db, productId, from, to, exceptId, false, scope),
