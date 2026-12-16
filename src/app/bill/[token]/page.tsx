@@ -71,12 +71,17 @@ async function Content({ params }: PageProps) {
   const origin = `${head.get("x-forwarded-proto") || (/^(localhost|127\.0\.0\.1)(:|$)/.test(host) ? "http" : "https")}://${host}`;
   const qrFor = (billToken: string | undefined, amount: number) => billToken && amount > 0 && billQrPayload(settings.rentalDocument, row.quote, amount) ? `${origin}/bill/${billToken}/qr?v=${amount}` : "";
   const mainQr = !paid && !row.waitlist && row.quote && row.status !== "cancelled" ? qrFor(row.billToken, billDue(row.quote)) : "";
-  const billAmount = extensionBill ? extensionBill.amount : billDue(row.quote);
-  const billQr = !paid && !row.waitlist && row.status !== "cancelled" ? qrFor(extensionBill ? token : row.billToken, billAmount) : "";
+  const payingExtension = extensionBill || unpaidExtension;
+  const billAmount = payingExtension ? payingExtension.amount : billDue(row.quote);
+  const billQr = (!paid || !!unpaidExtension) && !row.waitlist && row.status !== "cancelled" ? qrFor(payingExtension ? (payingExtension.billToken || token) : row.billToken, billAmount) : "";
   const shownQuote = mainQr ? { ...quote, qrImage: mainQr } : quote;
-  // Customers attach the transfer slip here when the shop has Slip2Go set up; otherwise they send it on LINE.
-  const slipCheck = !paid && !row.waitlist && !!row.quote && row.status !== "cancelled" && await slip2goConfigured();
-  const lastSlip = slipCheck ? await (await paymentSlips(await database())).findOne(extensionBill ? { bookingId: String(row._id), billToken: token } : { bookingId: String(row._id), $or: [{ billToken: token }, { billToken: { $exists: false } }] }, { projection: { status: 1, reason: 1 }, sort: { createdAt: -1 } }) : null;
+  // The original bill keeps its existing Slip2Go/LINE behavior. Extension bills can
+  // also accept a slip for manual admin review when Slip2Go is not configured yet.
+  const slip2goReady = await slip2goConfigured();
+  const extensionSlip = extensionBill || unpaidExtension;
+  const slipToken = extensionSlip?.billToken || token;
+  const slipCheck = (!paid || !!unpaidExtension) && !row.waitlist && !!row.quote && row.status !== "cancelled" && (slip2goReady || !!extensionSlip);
+  const lastSlip = slipCheck ? await (await paymentSlips(await database())).findOne(extensionSlip ? { bookingId: String(row._id), billToken: slipToken } : { bookingId: String(row._id), $or: [{ billToken: token }, { billToken: { $exists: false } }] }, { projection: { status: 1, reason: 1 }, sort: { createdAt: -1 } }) : null;
   const slipState: SlipState = lastSlip && (lastSlip.status === "review" || lastSlip.status === "rejected" || lastSlip.status === "checking") ? { status: lastSlip.status, reason: lastSlip.reason } : null;
   return <main className="bill-page">
     <header className="bill-head"><div><span>CHARM BLESS RENTAL</span><h1>{extensionBill ? "ใบเรียกเก็บค่าเช่า/ค่าปรับเพิ่มเติม" : "ใบรายละเอียดการเช่า"}</h1><p>เลขที่คำขอ {doc._id}</p></div>{row.status !== "cancelled" && row.quote && <strong className={extensionBill ? `bill-status${extensionBill.status === "paid" ? " is-paid" : ""}` : paid ? "bill-status is-paid" : "bill-status"}>{extensionBill ? extensionLabels[extensionBill.status] : paid ? "ชำระเงินแล้ว" : "รอชำระเงิน"}</strong>}</header>
@@ -108,7 +113,7 @@ async function Content({ params }: PageProps) {
           {shipment && extra?.receivedCondition && !returned && <div className="bill-track-box"><strong>แจ้งส่งคืนสินค้า</strong>{customerReturn ? <p className="bill-reported">แจ้งแล้ว: {`${customerReturn.carrier} ${customerReturn.trackingNumber}`.trim()} · {when(customerReturn.at)}<br />รอร้านรับสินค้า ร้านจะยืนยันเมื่อได้รับพัสดุจริง</p> : <p>เมื่อส่งสินค้าคืนแล้ว กรุณาแจ้งขนส่งและเลขพัสดุด้านล่าง{doc.quote?.returnAddress ? ` (ที่อยู่ส่งคืน: ${doc.quote.returnAddress}${doc.quote.returnPhone ? ` · ${doc.quote.returnPhone}` : ""})` : ""}</p>}<ReturnForm token={token} reported={customerReturn ? { carrier: customerReturn.carrier, trackingNumber: customerReturn.trackingNumber } : null} existingPhotos={extra?.photos?.return || []} existingReceiptPhotos={extra?.photos?.returnReceipt || []} /></div>}
           {returned && <div className="bill-track-box"><strong>ร้านรับสินค้าคืนแล้ว</strong><p>{when(returned.at)} · ขอบคุณที่ใช้บริการค่ะ</p></div>}
         </section>
-        {!paid && <section className="bill-pay"><strong>วิธีชำระเงิน{extensionBill ? " · บิลส่วนต่าง" : ""}</strong><ol><li>ตรวจสอบยอดและรายละเอียดในใบด้านบน</li><li>โอนเงินให้ตรงตามยอดที่ต้องชำระ <b>{money(billAmount)} บาท</b> {billQr ? "สแกน QR นี้ ยอดจะขึ้นให้อัตโนมัติ (หรือโอนเข้าเลขบัญชีในใบ)" : "ผ่าน QR หรือเลขบัญชีในใบ"}</li><li>{slipCheck ? "แนบสลิปด้านล่าง ระบบจะตรวจและยืนยันการชำระให้อัตโนมัติ ไม่ต้องกดยืนยันรับเงินซ้ำ" : `ส่งสลิปให้ร้านทาง LINE พร้อมเลขที่คำขอ ${doc._id}`}</li></ol>{slipCheck && <SlipForm key={slipState ? `${slipState.status}:${slipState.reason}` : ""} token={token} last={slipState} />}</section>}
+        {(!paid || !!unpaidExtension) && <section className="bill-pay"><strong>วิธีชำระเงิน{payingExtension ? " · บิลส่วนต่าง" : ""}</strong><ol><li>ตรวจสอบยอดและรายละเอียดในใบด้านบน</li><li>โอนเงินให้ตรงตามยอดที่ต้องชำระ <b>{money(billAmount)} บาท</b> {billQr ? "สแกน QR นี้ ยอดจะขึ้นให้อัตโนมัติ (หรือโอนเข้าเลขบัญชีในใบ)" : "ผ่าน QR หรือเลขบัญชีในใบ"}</li><li>{slipCheck ? "แนบสลิปด้านล่าง ระบบจะตรวจและยืนยันการชำระให้อัตโนมัติ ไม่ต้องกดยืนยันรับเงินซ้ำ" : `ส่งสลิปให้ร้านทาง LINE พร้อมเลขที่คำขอ ${doc._id}`}</li></ol>{slipCheck && <SlipForm key={slipState ? `${slipState.status}:${slipState.reason}` : ""} token={slipToken} last={slipState} />}</section>}
         <div className="bill-actions">{settings.lineUrl && <a className="bill-button is-primary" href={settings.lineUrl} target="_blank" rel="noopener noreferrer">ส่งสลิป / ติดต่อร้านทาง LINE</a>}<PrintButton /></div>
         <p className="bill-meta">วันใช้งาน {dateLabel(doc.start)} – {dateLabel(lastUseDay({ end: doc.end, extensions }))} · {doc.days + extendedDays({ extensions })} วัน{extended.length ? ` (รวมเช่าต่อ +${extendedDays({ extensions })} วัน)` : ""}</p>
         <div className="bill-paper"><RentalDocument row={doc} quote={shownQuote} store={store} /></div>

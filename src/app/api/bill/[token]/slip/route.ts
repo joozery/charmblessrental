@@ -16,7 +16,6 @@ const maxBytes = 5 * 1024 * 1024, triesPerDay = 6;
 // one of the shop's accounts and never used before, marks the bill paid. Anything else is kept for the shop to check.
 export async function POST(request: Request, ctx: RouteContext<"/api/bill/[token]/slip">) {
   if (!sameOrigin(request)) return Response.json({ error: "คำขอไม่ถูกต้อง" }, { status: 403 });
-  if (!await slip2goConfigured()) return Response.json({ error: "ร้านยังไม่เปิดตรวจสลิปออนไลน์ กรุณาส่งสลิปทาง LINE" }, { status: 503 });
   const { token } = await ctx.params;
   if (!/^[\w-]{20,40}$/.test(token)) return Response.json({ error: "ลิงก์ไม่ถูกต้อง" }, { status: 400 });
   const file = (await request.formData().catch(() => null))?.get("slip");
@@ -32,12 +31,15 @@ export async function POST(request: Request, ctx: RouteContext<"/api/bill/[token
   if (booking.waitlist) return Response.json({ error: "คิวนี้ยังรออยู่ ยังไม่สามารถชำระเงินได้" }, { status: 409 });
   if (!booking.quote) return Response.json({ error: "ร้านยังไม่ได้ส่งยอดชำระ กรุณารอบิลจากร้านก่อน" }, { status: 409 });
   const extension = activeExtensions(booking.extensions).find(item => item.billToken === token);
+  const slip2goReady = await slip2goConfigured();
+  if (!slip2goReady && !extension) return Response.json({ error: "ร้านยังไม่เปิดตรวจสลิปออนไลน์ กรุณาส่งสลิปทาง LINE" }, { status: 503 });
   if (extension ? extension.status === "paid" : booking.payment === "paid") return Response.json({ error: "รายการนี้ชำระเงินแล้ว" }, { status: 409 });
   const slips = await paymentSlips(db);
   const billFilter = extension ? { billToken: token } : { bookingId: booking._id, $or: [{ billToken: token }, { billToken: { $exists: false } }] };
   if (await slips.countDocuments({ ...billFilter, createdAt: { $gt: new Date(Date.now() - 86400000) } }) >= triesPerDay) return Response.json({ error: "แนบสลิปหลายครั้งเกินไป กรุณาส่งสลิปให้ร้านทาง LINE" }, { status: 429 });
 
-  const due = extension ? extension.amount : billDue(booking.quote), check = await checkSlip(bytes, contentType);
+  const due = extension ? extension.amount : billDue(booking.quote);
+  const check = slip2goReady ? await checkSlip(bytes, contentType) : { ok: false as const, reason: "รอร้านตรวจสอบสลิปด้วยตนเอง" };
   const record: PaymentSlip = { _id: randomUUID(), bookingId: booking._id, billToken: token, contentType, size: bytes.length, data: new Binary(bytes), createdAt: new Date(), status: "review", reason: "", due };
   // The bank has no record of it yet (usually a slip sent within a minute of paying): /api/cron/slips asks again shortly.
   if (!check.ok && check.retry) {

@@ -190,6 +190,7 @@ export async function POST(request: Request) {
   }
   if (body.action === "ship") {
     if (booking.status === "cancelled") return Response.json({ error: "คำขอนี้ถูกยกเลิกแล้ว" }, { status: 409 });
+    if (booking.extensions?.some(item => item.status === "unpaid")) return Response.json({ error: "ยังมีส่วนต่างหรือค่าใช้จ่ายเพิ่มเติมที่รอชำระ กรุณายืนยันการชำระเงินก่อนจัดส่ง" }, { status: 409 });
     if (booking.method !== "pickup" && !body.trackingNumber.trim()) return Response.json({ error: "กรุณากรอกเลขพัสดุ" }, { status: 400 });
     if (body.carrier.trim() === "แมสเซนเจอร์" && !validHttpUrl(body.trackingNumber.trim())) return Response.json({ error: "กรุณากรอกลิงก์จัดส่งที่ถูกต้อง โดยต้องขึ้นต้นด้วย http:// หรือ https://" }, { status: 400 });
     if (body.carrier.trim() !== "แมสเซนเจอร์" && body.trackingNumber.trim().length > 60) return Response.json({ error: "เลขพัสดุต้องไม่เกิน 60 ตัวอักษร" }, { status: 400 });
