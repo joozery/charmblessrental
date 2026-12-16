@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
-export type ReturnRow = { id: string; legacy?: boolean; name: string; phone: string; address: string; pickup: boolean; returnDay: string; start: string; items: { name: string; sku: string; unitSku?: string; image: string }[]; customerReturn: { carrier: string; trackingNumber: string; at: string } | null; photos?: { beforeShipment?: { url: string }[]; received?: { url: string }[]; return?: { url: string }[] } };
+export type ReturnRow = { id: string; legacy?: boolean; name: string; phone: string; address: string; pickup: boolean; returnDay: string; start: string; items: { name: string; quantity?: number; sku: string; unitSku?: string; image: string }[]; customerReturn: { carrier: string; trackingNumber: string; at: string } | null; photos?: { beforeShipment?: { url: string }[]; received?: { url: string }[]; return?: { url: string }[] } };
 export type ReturnCounts = { all: number; late: number; today: number; later: number };
 type Tab = "all" | "late" | "today" | "later";
 type ReturnFormItem = { unitSku: string; issue: boolean; condition: "damaged" | "missing"; note: string };

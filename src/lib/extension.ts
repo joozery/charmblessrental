@@ -8,6 +8,7 @@ export type Extension = {
   createdAt: string | Date; createdByName: string;
   billToken?: string; dueAt?: string | Date; chargeType?: "standard" | "delivered" | "late" | "penalty" | "adjustment"; lateDays?: number;
   rentalAmount?: number; depositAmount?: number; shippingAmount?: number; penaltyAmount?: number; penaltyReason?: string; penaltyItems?: { amount: number; reason: string }[];
+  replacementAmount?: number; additionAmount?: number;
   awaitingQuoteReview?: boolean;
   // The shop's note (e.g. a delayed flight), and the days it knowingly ran into another booking.
   note?: string; clashDates?: string[];

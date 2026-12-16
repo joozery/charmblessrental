@@ -50,7 +50,9 @@ async function handle(request: Request, events: LineEvent[], origin: string, oa:
       const phone = text.match(/(?:\+?66|0)[\d\s-]{8,13}\d/)?.[0];
       const wanted = phone ? normalizePhone(phone) : "";
       const booking = id ? await bookings.findOne({ _id: id }) : null;
-      const byPhone = !booking && wanted.length === 10 ? (await bookings.find({}, { projection: { _id: 1, phone: 1 } }).sort({ createdAt: -1 }).limit(500).toArray()).find(row => normalizePhone(row.phone) === wanted) : null;
+      // Search all bookings so older admin-created bookings can still be linked by phone.
+      // Keep the newest-first order: when a phone is used on multiple bookings, the latest one wins.
+      const byPhone = !booking && wanted.length === 10 ? (await bookings.find({}, { projection: { _id: 1, phone: 1 } }).sort({ createdAt: -1 }).toArray()).find(row => normalizePhone(row.phone) === wanted) : null;
       const target = booking || byPhone;
       if (!target) {
         // Someone already linked is just chatting with the shop: leave the reply to the admins.

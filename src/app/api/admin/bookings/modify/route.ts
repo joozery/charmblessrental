@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { requireAdmin, sameOrigin } from "@/lib/admin-auth";
 import { audit, diff } from "@/lib/audit";
 import { grantCredit } from "@/lib/customer-credits";
+import { commissionChangeBreakdown } from "@/lib/adjustment";
 import { effectiveVariantPricing, priceFor } from "@/lib/pricing";
 import { database } from "@/lib/mongodb";
 import { addDays, planFor, scheduleRecord, type ReturnMethod } from "@/lib/schedule";
@@ -129,6 +130,7 @@ export async function POST(request: Request) {
   }
   const oldRental = booking.quote?.rental || 0, oldDeposit = booking.quote?.deposit || 0, oldShipping = booking.quote?.shipping ?? booking.deliveryFee ?? 0;
   const oldTotal = oldRental + oldDeposit + oldShipping, newTotal = rental + deposit + shipping, difference = Math.round((newTotal - oldTotal) * 100) / 100;
+  const breakdown = commissionChangeBreakdown(booking.items, items, difference);
   // A paid booking may not have a LINE link yet. Create a temporary customer key so a refund difference can still be recorded.
   if (difference < 0 && !booking.lineUserId) {
     const pendingCustomerId = `pending:${booking._id}`;
@@ -144,7 +146,7 @@ export async function POST(request: Request) {
   const combinedPenaltyReason = combinedPenaltyItems.map(item => item.reason).filter(Boolean).join(" · ");
   const combinedAmount = Math.round((Math.max(0, difference) + combinedPenaltyAmount) * 100) / 100;
   const pendingAdditional = [...pendingAdjustments, ...pendingPenalties];
-  const extension: Extension | undefined = combinedAmount > 0 ? { ...(pendingAdjustment || {}), id: pendingAdjustment?.id || randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: combinedAmount, rentalAmount, depositAmount, shippingAmount, ...(combinedPenaltyAmount > 0 ? { penaltyAmount: combinedPenaltyAmount, penaltyItems: combinedPenaltyItems, ...(combinedPenaltyReason ? { penaltyReason: combinedPenaltyReason } : {}) } : {}), status: "unpaid", createdAt: pendingAdjustment?.createdAt || now, createdByName: pendingAdjustment?.createdByName || auth.admin.name, billToken: pendingAdjustment?.billToken || pendingPenalties[0]?.billToken || randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "adjustment", awaitingQuoteReview: false, note: ["บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า", combinedPenaltyReason ? `ค่าปรับ: ${combinedPenaltyReason}` : ""].filter(Boolean).join(" · ") } : undefined;
+  const extension: Extension | undefined = combinedAmount > 0 ? { ...(pendingAdjustment || {}), id: pendingAdjustment?.id || randomUUID(), fromEnd: booking.end, toEnd: end, addedDays: Math.max(0, days - booking.days), amount: combinedAmount, rentalAmount, depositAmount, shippingAmount, ...breakdown, ...(combinedPenaltyAmount > 0 ? { penaltyAmount: combinedPenaltyAmount, penaltyItems: combinedPenaltyItems, ...(combinedPenaltyReason ? { penaltyReason: combinedPenaltyReason } : {}) } : {}), status: "unpaid", createdAt: pendingAdjustment?.createdAt || now, createdByName: pendingAdjustment?.createdByName || auth.admin.name, billToken: pendingAdjustment?.billToken || pendingPenalties[0]?.billToken || randomBytes(18).toString("base64url"), dueAt: new Date(now.getTime() + 3600000), chargeType: "adjustment", awaitingQuoteReview: false, note: ["บิลส่วนต่างจากการแก้ไขสินค้า/วันเช่า", combinedPenaltyReason ? `ค่าปรับ: ${combinedPenaltyReason}` : ""].filter(Boolean).join(" · ") } : undefined;
   const extensions = [extension].filter((item): item is Extension => !!item);
   const nextExtensions = pendingAdditional.length
     ? [...(booking.extensions || []).filter(item => !pendingAdditional.some(pending => pending.id === item.id)), ...extensions]

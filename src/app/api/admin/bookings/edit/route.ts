@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Db } from "mongodb";
 import { requireAdmin, sameOrigin } from "@/lib/admin-auth";
-import { adjustedRental, type Adjustment } from "@/lib/adjustment";
+import { adjustedRental, commissionChangeBreakdown, type Adjustment } from "@/lib/adjustment";
 import { audit } from "@/lib/audit";
 import { getQueue } from "@/lib/availability-store";
 import { activeExtensions, type Extension } from "@/lib/extension";
@@ -16,7 +16,7 @@ import { blockRange, countUseDays, planFor, scheduleRecord, type ReturnMethod, t
 import { getStoreSettings } from "@/lib/store-settings";
 import { requestOrigin } from "@/lib/request-origin";
 
-type Item = { id: number; name: string; sku: string; image: string; dailyRate: number | null; rentalPrice?: number | null; stock?: number; unitSku?: string };
+type Item = { id: number; name: string; sku: string; image: string; dailyRate: number | null; rentalPrice?: number | null; depositPrice?: number; stock?: number; unitSku?: string };
 type BookingDoc = { _id: string; name?: string; status: string; method: string; start: string; end: string; days: number; deliveryFee: number; estimatedTotal: number | null; schedule?: ScheduleRecord; items: Item[]; payment?: "unpaid" | "paid"; quote?: { rental?: number; deposit?: number; shipping?: number }; shipment?: object; returned?: object; extensions?: Extension[]; adjustments?: Adjustment[]; verification?: BookingVerification; lineUserId?: string; lineOa?: string; billToken?: string };
 const day = (value: string) => new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${value}T00:00:00Z`));
 const money = (value: number) => value.toLocaleString("th-TH", { maximumFractionDigits: 2 });
@@ -111,13 +111,14 @@ export async function POST(request: Request) {
   const rental = Math.round((body.rental === undefined ? result.rental ?? 0 : body.rental) * 100) / 100, now = new Date(), paid = booking.payment === "paid";
   const rentalDifference = Math.round((rental - result.current) * 100) / 100, depositDifference = Math.round((result.deposit - (booking.quote?.deposit || 0)) * 100) / 100;
   const difference = Math.round((rentalDifference + depositDifference) * 100) / 100;
+  const breakdown = commissionChangeBreakdown(booking.items, result.lines.map(line => ({ ...line, depositPrice: line.deposit })), difference);
   // Pieces stay with an item whose product and dates did not change; otherwise the shop picks again.
   const sameDates = booking.start === body.start && booking.end === body.end;
   const kept = [...booking.items];
   const items = result.lines.map(line => { const at = sameDates ? kept.findIndex(old => old.id === line.id) : -1; const unitSku = at >= 0 ? kept.splice(at, 1)[0].unitSku : undefined; return { id: line.id, name: line.name, sku: line.sku, image: line.image, dailyRate: line.dailyRate, rentalPrice: line.rentalPrice, stock: line.stock, ...(unitSku ? { unitSku } : {}) }; });
   const assigned = booking.status === "confirmed" ? await assignUnits(db, { _id: booking._id, start: body.start, end: body.end, items, schedule: result.schedule }) : items;
   const summary = `แก้ไขการจอง: ${day(body.start)}–${day(body.end)} (${result.days} วัน) · ${result.lines.map(line => line.sku || line.name).join(", ")}`;
-  const adjustment: Adjustment | null = paid && difference !== 0 ? { id: randomUUID(), summary, amount: difference, rentalAmount: rentalDifference, depositAmount: depositDifference, status: difference > 0 ? "unpaid" : "refund", createdAt: now, createdByName: admin.name, ...(note ? { note } : {}) } : null;
+  const adjustment: Adjustment | null = paid && difference !== 0 ? { id: randomUUID(), summary, amount: difference, rentalAmount: rentalDifference, depositAmount: depositDifference, ...breakdown, status: difference > 0 ? "unpaid" : "refund", createdAt: now, createdByName: admin.name, ...(note ? { note } : {}) } : null;
   const set: Record<string, unknown> = { start: body.start, end: body.end, days: result.days, schedule: result.schedule, items: assigned, estimatedTotal: rental + (booking.deliveryFee || 0), updatedAt: now };
   // Before payment the quote itself follows the edit (new rent, deposit of the new pieces); after payment it stays as paid.
   if (!paid && booking.quote) Object.assign(set, { "quote.rental": rental, "quote.deposit": result.deposit });

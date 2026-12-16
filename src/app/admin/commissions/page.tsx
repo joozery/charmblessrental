@@ -62,13 +62,16 @@ async function Commissions({ searchParams }: { searchParams: Promise<Query> }) {
   const { bookings, admins } = await loadCommissionData(db, `${open ? "open" : "paid"}:${from}:${to}`, filter, open);
   const rows: CommissionRow[] = bookings.map(row => {
     // Rent the bill earned: the quoted rent after discount, plus paid extensions and fines, plus settled edit differences.
-    const extras = activeExtensions(row.extensions).filter(item => item.status === "paid").reduce((sum, item) => sum + item.amount, 0);
-    const adjusted = (row.adjustments || []).filter(item => item.status === "paid" || item.status === "refunded").reduce((sum, item) => sum + item.amount, 0);
+    const paidExtensions = activeExtensions(row.extensions).filter(item => item.status === "paid");
+    const extras = paidExtensions.reduce((sum, item) => sum + item.amount - (item.replacementAmount || 0) - (item.additionAmount || 0), 0);
+    const replacement = paidExtensions.reduce((sum, item) => sum + (item.replacementAmount || 0), 0) + (row.adjustments || []).filter(item => item.status === "paid" || item.status === "refunded").reduce((sum, item) => sum + (item.replacementAmount || 0), 0);
+    const addition = paidExtensions.reduce((sum, item) => sum + (item.additionAmount || 0), 0) + (row.adjustments || []).filter(item => item.status === "paid" || item.status === "refunded").reduce((sum, item) => sum + (item.additionAmount || 0), 0);
+    const adjusted = (row.adjustments || []).filter(item => item.status === "paid" || item.status === "refunded").reduce((sum, item) => sum + item.amount - (item.replacementAmount || 0) - (item.additionAmount || 0), 0);
     const rental = row.quote?.rental || 0;
     return {
       id: row._id, customer: row.name || "", day: (row.paidAt || row.quote?.updatedAt || row.createdAt).toISOString(), paid: row.payment === "paid",
       ownerId: row.billOwner?.adminId || "", ownerName: row.billOwner?.name || "", reassignedBy: row.billOwner?.assignedByName || "",
-      rental, discount: row.quote?.discountAmount || 0, extras, adjusted, shipping: row.quote?.shipping || 0, deposit: row.quote?.deposit || 0, total: rental + extras + adjusted,
+      rental, discount: row.quote?.discountAmount || 0, extras, replacement, addition, adjusted, shipping: row.quote?.shipping || 0, deposit: row.quote?.deposit || 0, total: rental + extras + replacement + addition + adjusted,
     };
   });
   return <main className="admin-main commissions-page">
