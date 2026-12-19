@@ -122,7 +122,15 @@ export default function BookingRequests({ initial, store, permissions, selected,
       setPayForm(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "อัปเดตการชำระเงินไม่สำเร็จ"); } finally { setBusy(null); }
   }
-  function openQuote(row: RequestRow) { const initial = quoteForRow(row, store.rentalDocument); setQuoteRow(row); setQuote({ ...initial, discountCode: initial.discountCode || row.discountCode || "" }); }
+  function openQuote(row: RequestRow) {
+    const initial = quoteForRow(row, store.rentalDocument);
+    // Once paid, the held-deposit ledger is the authoritative current amount.
+    // It includes deposit differences collected after an item change, while an
+    // older quote may still contain the original amount.
+    const currentDeposit = row.payment === "paid" && row.deposit?.status === "held" && typeof row.deposit.amount === "number" ? row.deposit.amount : undefined;
+    setQuoteRow(row);
+    setQuote({ ...initial, ...(currentDeposit === undefined ? {} : { deposit: currentDeposit }), discountCode: initial.discountCode || row.discountCode || "" });
+  }
   async function update(id: string, status: string) { setBusy(id); setError(""); try { const response = await fetch("/api/admin/bookings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || "อัปเดตสถานะไม่สำเร็จ"); setRows(current => current.map(row => row._id === id ? { ...row, status, ...(data.items ? { items: data.items } : {}) } : row)); } catch (cause) { setError(cause instanceof Error ? cause.message : "อัปเดตสถานะไม่สำเร็จ"); } finally { setBusy(null); } }
   async function deleteBooking() {
     if (!deleteRow) return;

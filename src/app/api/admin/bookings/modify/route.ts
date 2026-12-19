@@ -17,7 +17,7 @@ import { shippingFor } from "@/lib/shipping";
 
 type InputItem = { id: number; variantId?: string; quantity: number; rental?: number; deposit?: number; note?: string };
 type BookingItem = { id: number; variantId?: string; color?: string; size?: string; name: string; sku: string; image: string; dailyRate: number | null; unitSku?: string; quantity?: number; stock?: number; depositPrice?: number; rentalPrice?: number | null };
-type Booking = { _id: string; status: string; name?: string; phone?: string; address?: string; pin?: string; note?: string; payment?: "unpaid" | "paid"; lineUserId?: string; lineOa?: string; billToken?: string; start: string; end: string; days: number; method: string; deliveryFee?: number; delivery?: { fullFee?: number; fee?: number; discount?: number; itemCount?: number; inBill?: boolean }; estimatedTotal?: number | null; returned?: object; shipment?: object; schedule?: ReturnType<typeof scheduleRecord>; items: BookingItem[]; quote?: { rental?: number; deposit?: number; shipping?: number; rentalBeforeDiscount?: number; discountAmount?: number; discountPercent?: number; discountLabel?: string; discountCode?: string }; extensions?: Extension[] };
+type Booking = { _id: string; status: string; name?: string; phone?: string; address?: string; pin?: string; note?: string; payment?: "unpaid" | "paid"; lineUserId?: string; lineOa?: string; billToken?: string; start: string; end: string; days: number; method: string; deliveryFee?: number; delivery?: { fullFee?: number; fee?: number; discount?: number; itemCount?: number; inBill?: boolean }; estimatedTotal?: number | null; returned?: object; shipment?: object; schedule?: ReturnType<typeof scheduleRecord>; items: BookingItem[]; quote?: { rental?: number; deposit?: number; shipping?: number; rentalBeforeDiscount?: number; discountAmount?: number; discountPercent?: number; discountLabel?: string; discountCode?: string; adjustmentsApplied?: boolean }; extensions?: Extension[] };
 const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
 export async function POST(request: Request) {
@@ -104,7 +104,9 @@ export async function POST(request: Request) {
   const preserveMessengerDiscount = method === "messenger" && body.messengerDiscountMode !== "current" && Number.isFinite(booking.delivery?.discount);
   const messengerDelivery = fullMessengerFee === undefined ? undefined : { ...messengerCharge(fullMessengerFee, messengerItemCount, settings.messenger.discountTiers, settings.messenger.discountEnabled, preserveMessengerDiscount ? booking.delivery?.discount : undefined), inBill: booking.delivery?.inBill ?? true };
   const calculatedShipping = shippingFor(settings, method, inputs.map(input => ({ ...products.find(product => product.id === input.id)!, quantity: input.quantity })), null);
-  const shipping = method === "messenger"
+  const shipping = booking.payment === "paid"
+    ? (booking.quote?.shipping ?? booking.deliveryFee ?? 0)
+    : method === "messenger"
     ? messengerDelivery?.fee ?? 0
     : body.shippingMode === "manual" && typeof body.shipping === "number" && Number.isFinite(body.shipping) && body.shipping >= 0
       ? Math.round(body.shipping * 100) / 100
@@ -128,7 +130,16 @@ export async function POST(request: Request) {
     await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} ก่อนชำระเงิน`, changes });
     return Response.json({ ok: true, ...details, items, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: rental + deposit + shipping, quote, penalty: standalonePenalty });
   }
-  const oldRental = booking.quote?.rental || 0, oldDeposit = booking.quote?.deposit || 0, oldShipping = booking.quote?.shipping ?? booking.deliveryFee ?? 0;
+  // Paid edits are compared with the latest paid booking state. Older records
+  // kept the original quote and stored each paid adjustment separately, so
+  // include those adjustments to avoid charging against the stale quote again.
+  const paidAdjustments = booking.quote?.adjustmentsApplied ? [] : (booking.extensions || []).filter(item => item.status === "paid" && item.chargeType === "adjustment");
+  const paidRentalAdjustments = paidAdjustments.reduce((sum, item) => sum + (item.rentalAmount || 0), 0);
+  const paidDepositAdjustments = paidAdjustments.reduce((sum, item) => sum + (item.depositAmount || 0), 0);
+  const paidShippingAdjustments = paidAdjustments.reduce((sum, item) => sum + (item.shippingAmount || 0), 0);
+  const oldRental = Math.round(((booking.quote?.rental || 0) + paidRentalAdjustments) * 100) / 100;
+  const oldDeposit = Math.round(((booking.quote?.deposit || 0) + paidDepositAdjustments) * 100) / 100;
+  const oldShipping = Math.round(((booking.quote?.shipping ?? booking.deliveryFee ?? 0) + paidShippingAdjustments) * 100) / 100;
   const oldTotal = oldRental + oldDeposit + oldShipping, newTotal = rental + deposit + shipping, difference = Math.round((newTotal - oldTotal) * 100) / 100;
   const breakdown = commissionChangeBreakdown(booking.items, items, difference);
   // A paid booking may not have a LINE link yet. Create a temporary customer key so a refund difference can still be recorded.
@@ -152,7 +163,8 @@ export async function POST(request: Request) {
     ? [...(booking.extensions || []).filter(item => !pendingAdditional.some(pending => pending.id === item.id)), ...extensions]
     : [...(booking.extensions || []), ...extensions];
   if (difference < 0 && booking.lineUserId) await grantCredit(db, { customerId: booking.lineUserId, amount: Math.abs(difference), reason: "ส่วนต่างจากการแก้ไขสินค้า/วันเช่า", bookingId: booking._id, billToken: booking.billToken, createdBy: auth.admin.email || auth.admin.username, createdByName: auth.admin.name });
-  await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items: assignedItems, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, ...(pendingAdjustments.length || extensions.length ? { extensions: nextExtensions } : {}), updatedAt: now, updatedBy: auth.admin.email || auth.admin.username } });
+  const currentQuote = booking.quote ? { ...booking.quote, rental, deposit, shipping, rentalBeforeDiscount: calculatedRental, discountAmount, discountPercent, adjustmentsApplied: true } : booking.quote;
+  await bookings.updateOne({ _id: booking._id }, { $set: { ...details, start, end, days, schedule, items: assignedItems, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, ...(currentQuote ? { quote: currentQuote } : {}), ...(pendingAdjustments.length || extensions.length ? { extensions: nextExtensions } : {}), updatedAt: now, updatedBy: auth.admin.email || auth.admin.username } });
     await saveMessengerDelivery();
   await audit(request, auth.admin, { action: "booking.edited", targetType: "booking", targetId: booking._id, summary: `${changeSummary} หลังชำระเงิน · ส่วนต่าง ${difference} บาท`, changes });
   return Response.json({ ok: true, ...details, items: assignedItems, start, end, days, schedule, shipping: shippingRecord, deliveryFee: shipping, estimatedTotal: newTotal, difference, credit: difference < 0 ? Math.abs(difference) : 0, extension, penalty: extension?.penaltyAmount ? extension : undefined, lineNotified: false });

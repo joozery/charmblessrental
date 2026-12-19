@@ -15,6 +15,7 @@ import { cleanCode, couponDiscountAmount, couponType, customerDiscount, discount
 import { claimBill } from "@/lib/bill-owner";
 import { requestOrigin } from "@/lib/request-origin";
 import { legacyRentalCount } from "@/lib/legacy-rentals";
+import { normalizePhone } from "@/lib/identity";
 import type { Extension } from "@/lib/extension";
 import { messengerCharge } from "@/lib/delivery";
 import { getStoreSettings } from "@/lib/store-settings";
@@ -145,9 +146,14 @@ export async function POST(request: Request) {
     const customer = booking.lineUserId ? await db.collection<{ _id: string; reviewCount?: number }>("customers").findOne({ _id: booking.lineUserId }, { projection: { reviewCount: 1 } }) : null;
     // Count only completed rentals before this booking. The LINE link increments bookingCount
     // for the current request, so using that field here incorrectly grants the first booking 5% off.
-    const completedBookings = booking.lineUserId
-      ? await bookings.countDocuments({ lineUserId: booking.lineUserId, status: { $ne: "cancelled" }, returned: { $exists: true }, _id: { $ne: booking._id } })
-      : 0;
+    // Use the phone as a fallback when LINE linking finishes after the quote
+    // is saved. This prevents a returning customer from losing the discount
+    // because the two actions happened in a different order.
+    const identityClauses: { phone?: string; lineUserId?: string }[] = [{ phone: booking.phone }];
+    if (booking.lineUserId) identityClauses.push({ lineUserId: booking.lineUserId });
+    const completedRows = await bookings.find({ status: { $ne: "cancelled" }, returned: { $exists: true }, _id: { $ne: booking._id }, $or: identityClauses }, { projection: { phone: 1, lineUserId: 1 } }).toArray();
+    const phoneKey = normalizePhone(booking.phone || "");
+    const completedBookings = completedRows.filter(row => !!(booking.lineUserId && row.lineUserId === booking.lineUserId) || !!(phoneKey && normalizePhone(row.phone || "") === phoneKey)).length;
     // Rentals through the old sheet count too, matched by the phone number on this booking.
     const loyalty = customerDiscount(completedBookings + await legacyRentalCount(db, booking.phone), customer?.reviewCount ?? 0);
     const percent = Math.min(100, (couponType(coupon) === "percent" ? (coupon?.value ?? coupon?.percent ?? 0) : 0) + loyalty.percent), discountAmount = Math.min(before, couponDiscountAmount(coupon, before) + Math.round(before * loyalty.percent / 100 * 100) / 100);
